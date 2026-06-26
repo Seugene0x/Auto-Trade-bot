@@ -1,0 +1,8 @@
+{
+  "tickers": ["MSFT", "NVDA", "META", "GOOGL", "AMD", "V", "SPY", "QQQ", "IWM", "XLK", "SOXX"],
+  "stop_loss_pct": 0.07,
+  "max_positions": 11,
+  "rsi_oversold": 35,
+  "rsi_overbought": 70,
+  "starting_capital": 100000
+}
