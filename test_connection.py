@@ -14,7 +14,7 @@ account = client.get_account()
 print(f"Paper account value: ${float(account.portfolio_value):,.2f}")
 print(f"Buying power:        ${float(account.buying_power):,.2f}")
 
-# Pull last 30 days of Apple stock data
+# Pulls last 30 days of Apple stock data
 aapl = yf.download('AAPL', period='1mo', interval='1d')
 print("\nAAPL — last 5 days:")
 print(aapl[['Open', 'High', 'Low', 'Close', 'Volume']].tail())

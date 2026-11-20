@@ -1,2 +1,14 @@
 .env
 venv/
+__pycache__/
+*.pyc
+trades.log*
+launchd.log
+bot_state.json
+bot_state.json.tmp
+stops.json
+portfolio_history.csv
+backtest_trades.csv
+*.html
+HALT
+.trader.lock
