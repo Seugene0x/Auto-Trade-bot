@@ -1,170 +1,327 @@
+"""Portfolio backtest that follows the same rules as trader.py.
+
+Day-by-day timeline (identical to the live bot):
+  close of day t   -> signals computed on the completed bar t (compute_signals)
+  open of day t+1  -> the 9:35 run: sells first; then buys in ticker order (sized by
+                      plan_position, group caps and available money respected),
+                      funded by selling the idle-cash ETF if needed; leftover cash
+                      is swept back into the idle-cash ETF. Slippage on every fill.
+  during day t+1   -> Alpaca's trailing stop exits when Low <= the trailing stop level
+
+Usage:
+  python backtest.py                              # last 5 years, settings from config.json
+  python backtest.py --years 10
+  python backtest.py --start 2016-01-01 --end 2020-12-31
+  python backtest.py --universe sectors           # 11 S&P sector ETFs (no hindsight in the picks)
+  python backtest.py --idle none --risk-model fixed   # compare against the old behaviour
+"""
+import argparse
+import math
+import os
+from datetime import date, timedelta
+
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from strategy import get_data, add_indicators, generate_rsi_signals, generate_sma_signals
 
-def backtest(ticker='AAPL', period='5y', initial_capital=10000.0, stop_loss_pct=0.07):
-    print(f"\nRunning backtest for {ticker}...")
-    df = get_data(ticker, period)
-    df = add_indicators(df)
-    df = generate_rsi_signals(df, rsi_oversold=35, rsi_overbought=70)
-    df = generate_sma_signals(df)
+from common import BASE_DIR, CONFIG, blocking_group, plan_position
+from strategy import compute_signals, describe, get_data, signal_reasons, split_incomplete_bar, strategy_params
 
-    cash        = initial_capital
-    shares      = 0
-    in_position = False
-    entry_price = 0.0
-    stop_price  = 0.0
-    trades      = []
-    portfolio_values = []
+BENCHMARK   = 'SPY'
+SECTOR_ETFS = ['XLB', 'XLC', 'XLE', 'XLF', 'XLI', 'XLK', 'XLP', 'XLRE', 'XLU', 'XLV', 'XLY']
 
-    for date, row in df.iterrows():
-        price      = float(row['Close'])
-        sma_signal = row['sma_signal']
-        rsi_signal = row['rsi_signal']
 
-        # Priority 1: stop-loss — checked before anything else
-        if in_position and price <= stop_price:
-            profit     = (price - entry_price) * shares
-            profit_pct = (price - entry_price) / entry_price * 100
-            cash      += shares * price
-            trades.append({'action': 'STOP', 'date': date, 'price': price,
-                           'shares': shares, 'profit': profit, 'profit_pct': profit_pct})
-            in_position = False
-            shares      = 0
+def load_universe(tickers, start, end, extra=()):
+    """Download each ticker with enough warm-up history for the 200-day SMA."""
+    warmup = start - timedelta(days=420)
+    params = strategy_params(CONFIG)
+    data = {}
+    for t in sorted(set(tickers) | {BENCHMARK} | {x for x in extra if x}):
+        try:
+            raw = get_data(t, start=warmup, end=end + timedelta(days=1))   # yfinance `end` is exclusive
+        except ValueError:
+            print(f"  {t}: no data in this period — skipped")
+            continue
+        completed, _ = split_incomplete_bar(raw)
+        data[t] = compute_signals(completed, **params)
+    return data
 
-        # Priority 2: sell — death cross OR RSI overbought
-        elif in_position and (sma_signal == 'sell' or rsi_signal == 'sell'):
-            profit     = (price - entry_price) * shares
-            profit_pct = (price - entry_price) / entry_price * 100
-            cash      += shares * price
-            trades.append({'action': 'SELL', 'date': date, 'price': price,
-                           'shares': shares, 'profit': profit, 'profit_pct': profit_pct})
-            in_position = False
-            shares      = 0
 
-        # Priority 3: buy — golden cross OR RSI oversold in uptrend
-        elif not in_position and (sma_signal == 'buy' or rsi_signal == 'buy'):
-            shares = int(cash // price)
-            if shares > 0:
-                entry_price = price
-                stop_price  = price * (1 - stop_loss_pct)
-                cash       -= shares * price
-                in_position = True
-                trades.append({'action': 'BUY', 'date': date, 'price': price,
-                               'shares': shares, 'stop_price': stop_price})
+def simulate(data, tickers, start, end, cfg):
+    max_pos  = cfg['max_positions']
+    groups   = cfg.get('position_groups', {})
+    slip     = cfg.get('backtest_slippage_pct', 0.0)
+    capital  = float(cfg['starting_capital'])
+    idle     = cfg.get('idle_cash_ticker') or None
+    buf_frac = cfg.get('idle_cash_buffer_pct', 1.0) / 100 if idle else 0.0
+    tickers  = [t for t in tickers if t in data]
 
-        portfolio_values.append(cash + shares * price)
+    calendar = data[BENCHMARK].index
+    calendar = calendar[(calendar >= pd.Timestamp(start)) & (calendar <= pd.Timestamp(end))]
+    frames = {t: data[t].reindex(calendar) for t in tickers}
+    O   = {t: f['Open'].to_numpy(float)  for t, f in frames.items()}
+    H   = {t: f['High'].to_numpy(float)  for t, f in frames.items()}
+    L   = {t: f['Low'].to_numpy(float)   for t, f in frames.items()}
+    C   = {t: f['Close'].to_numpy(float) for t, f in frames.items()}
+    ATR = {t: f['atr'].to_numpy(float)   for t, f in frames.items()}
+    BUY  = {t: f['buy'].eq(True).to_numpy()  for t, f in frames.items()}
+    SELL = {t: f['sell'].eq(True).to_numpy() for t, f in frames.items()}
+    if idle:
+        idle_f = data[idle].reindex(calendar)
+        IO, IC = idle_f['Open'].to_numpy(float), idle_f['Close'].to_numpy(float)
 
-    final_value  = cash + shares * float(df['Close'].iloc[-1])
-    strat_return = (final_value - initial_capital) / initial_capital * 100
-    first_price  = float(df['Close'].iloc[0])
-    last_price   = float(df['Close'].iloc[-1])
-    bh_values    = [initial_capital * (float(p) / first_price) for p in df['Close']]
-    bh_return    = (last_price - first_price) / first_price * 100
+    cash, positions, trades = capital, {}, []
+    idle_shares, idle_last = 0, None
+    last_close = {}
+    equity, invested, parked = [], [], []
+    pending_sells, pending_buys = [], []
 
-    pv       = pd.Series(portfolio_values, index=df.index)
-    max_dd   = ((pv - pv.cummax()) / pv.cummax() * 100).min()
-    exits    = [t for t in trades if t['action'] in ['SELL', 'STOP']]
-    stops    = [t for t in trades if t['action'] == 'STOP']
-    wins     = sum(1 for t in exits if t['profit'] > 0)
-    win_rate = (wins / len(exits) * 100) if exits else 0
+    def close_trade(t, px, i, reason):
+        nonlocal cash
+        p = positions.pop(t)
+        cash += p['shares'] * px
+        trades.append({
+            'ticker': t, 'entry_date': p['entry_date'].date(), 'exit_date': calendar[i].date(),
+            'hold_days': (calendar[i] - p['entry_date']).days,
+            'shares': p['shares'], 'entry_price': round(p['entry_price'], 2), 'exit_price': round(px, 2),
+            'size_pct': round(p['size_pct'], 1),
+            'pnl': round((px - p['entry_price']) * p['shares'], 2),
+            'pnl_pct': round((px - p['entry_price']) / p['entry_price'] * 100, 2),
+            'entry_reason': p['reason'], 'exit_reason': reason,
+        })
 
-    print(f"\n{'='*55}")
-    print(f"  BACKTEST: {ticker} | Combined RSI + SMA | {period}")
-    print(f"{'='*55}")
-    print(f"  Starting capital:    ${initial_capital:>10,.2f}")
-    print(f"  Final value:         ${final_value:>10,.2f}")
-    print(f"  Strategy return:     {strat_return:>+9.2f}%")
-    print(f"  Buy & hold return:   {bh_return:>+9.2f}%")
-    print(f"  Max drawdown:        {max_dd:>9.2f}%")
-    print(f"  Total exits:         {len(exits)}")
-    print(f"  Stop-losses hit:     {len(stops)}")
-    print(f"  Win rate:            {win_rate:>9.1f}%")
-    print(f"\n  --- Trade log ---")
-    for t in trades:
-        if t['action'] == 'BUY':
-            print(f"  BUY   {t['date'].date()}  ${t['price']:.2f}  "
-                  f"x{t['shares']} shares  (stop @ ${t['stop_price']:.2f})")
-        elif t['action'] == 'SELL':
-            print(f"  SELL  {t['date'].date()}  ${t['price']:.2f}  "
-                  f"x{t['shares']} shares  P&L: ${t['profit']:+.2f} ({t['profit_pct']:+.1f}%)")
-        else:
-            print(f"  STOP  {t['date'].date()}  ${t['price']:.2f}  "
-                  f"x{t['shares']} shares  P&L: ${t['profit']:+.2f} ({t['profit_pct']:+.1f}%) ← stop-loss")
+    for i, day in enumerate(calendar):
+        has_bar  = {t: not math.isnan(O[t][i]) for t in tickers}
+        idle_px  = IO[i] if idle and not math.isnan(IO[i]) else None
 
-    if in_position:
-        unrealized = (last_price - entry_price) * shares
-        print(f"\n  [Still holding {shares} shares — unrealized P&L: ${unrealized:+.2f}]")
+        # 1. Morning run at the open — sells first
+        for t, reason in pending_sells:
+            if t in positions and has_bar[t]:
+                close_trade(t, O[t][i] * (1 - slip), i, reason)
 
-    generate_chart(ticker, period, df, portfolio_values, bh_values, trades)
+        idle_val = idle_shares * (idle_px or idle_last or 0)
+        pv_open  = cash + idle_val + sum(p['shares'] * (O[t][i] if has_bar[t] else last_close[t])
+                                         for t, p in positions.items())
+        buffer   = buf_frac * pv_open
 
-def generate_chart(ticker, period, df, portfolio_values, bh_values, trades):
-    fig = make_subplots(
-        rows=3, cols=1,
-        shared_xaxes=True,
-        subplot_titles=(f'{ticker} price + signals', 'Strategy vs buy & hold', 'RSI'),
-        row_heights=[0.5, 0.3, 0.2],
-        vertical_spacing=0.06
-    )
+        # Plan buys against cash + what could be raised from the idle ETF
+        available = cash + (idle_shares * idle_px * (1 - slip) if idle_px else 0) - buffer
+        held, planned = set(positions), []
+        for t, reason, atr in pending_buys:
+            if t in held or not has_bar[t] or len(held) >= max_pos or blocking_group(t, held, groups):
+                continue
+            px   = O[t][i] * (1 + slip)
+            plan = plan_position(cfg, pv_open, px, atr)
+            cost = plan['shares'] * px
+            if plan['shares'] == 0 or cost > available:
+                continue
+            planned.append((t, reason, plan, px))
+            available -= cost
+            held.add(t)
 
-    # Row 1: Price + moving averages
-    fig.add_trace(go.Scatter(x=df.index, y=df['Close'], name='Price',
-                             line=dict(color='#4A90D9', width=1.5)), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df.index, y=df['sma_50'], name='SMA 50',
-                             line=dict(color='#F39C12', dash='dash', width=1)), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df.index, y=df['sma_200'], name='SMA 200',
-                             line=dict(color='#E74C3C', dash='dash', width=1)), row=1, col=1)
+        # Raise cash from the idle ETF if the planned buys need it
+        need = sum(pl['shares'] * px for _, _, pl, px in planned) + buffer - cash
+        if planned and need > 0 and idle_shares and idle_px:
+            n = min(idle_shares, math.ceil(need / (idle_px * (1 - slip))))
+            cash += n * idle_px * (1 - slip)
+            idle_shares -= n
 
-    buys  = [t for t in trades if t['action'] == 'BUY']
-    sells = [t for t in trades if t['action'] == 'SELL']
-    stops = [t for t in trades if t['action'] == 'STOP']
+        for t, reason, plan, px in planned:
+            cost = plan['shares'] * px
+            if cost > cash:
+                continue
+            cash -= cost
+            positions[t] = {'shares': plan['shares'], 'entry_price': px, 'entry_date': day,
+                            'hwm': O[t][i], 'trail_price': plan['trail_price'],
+                            'trail_pct': (plan['trail_percent'] or 0) / 100,
+                            'size_pct': cost / pv_open * 100, 'reason': reason}
 
-    if buys:
-        fig.add_trace(go.Scatter(x=[t['date'] for t in buys], y=[t['price'] for t in buys],
-                                 mode='markers', name='Buy',
-                                 marker=dict(symbol='triangle-up', size=14, color='#2ECC71')),
-                      row=1, col=1)
-    if sells:
-        fig.add_trace(go.Scatter(x=[t['date'] for t in sells], y=[t['price'] for t in sells],
-                                 mode='markers', name='Sell',
-                                 marker=dict(symbol='triangle-down', size=14, color='#E74C3C')),
-                      row=1, col=1)
-    if stops:
-        fig.add_trace(go.Scatter(x=[t['date'] for t in stops], y=[t['price'] for t in stops],
-                                 mode='markers', name='Stop-loss',
-                                 marker=dict(symbol='x', size=14, color='#E67E22')),
-                      row=1, col=1)
+        # Sweep spare cash into the idle ETF (only meaningful amounts, to avoid churn)
+        if idle_px and cash - buffer > buffer:
+            n = int((cash - buffer) // (idle_px * (1 + slip)))
+            cash -= n * idle_px * (1 + slip)
+            idle_shares += n
 
-    # Row 2: Portfolio vs buy & hold
-    fig.add_trace(go.Scatter(x=df.index, y=portfolio_values, name='Strategy',
-                             line=dict(color='#2ECC71', width=2)), row=2, col=1)
-    fig.add_trace(go.Scatter(x=df.index, y=bh_values, name='Buy & hold',
-                             line=dict(color='#95A5A6', width=1.5, dash='dash')), row=2, col=1)
+        # 2. Intraday: broker-side trailing stop, checked against the high-water mark
+        #    through yesterday, then updated with today's high (conservative)
+        for t in list(positions):
+            if not has_bar[t]:
+                continue
+            p    = positions[t]
+            stop = p['hwm'] - p['trail_price'] if p['trail_price'] else p['hwm'] * (1 - p['trail_pct'])
+            if O[t][i] <= stop:
+                close_trade(t, O[t][i] * (1 - slip), i, 'trailing stop (gap down)')
+            elif L[t][i] <= stop:
+                close_trade(t, stop * (1 - slip), i, 'trailing stop')
+            else:
+                p['hwm'] = max(p['hwm'], H[t][i])
 
-    # Row 3: RSI + threshold lines
-    x_range = [df.index[0], df.index[-1]]
-    fig.add_trace(go.Scatter(x=df.index, y=df['rsi'], name='RSI',
-                             line=dict(color='#9B59B6', width=1.5)), row=3, col=1)
-    fig.add_trace(go.Scatter(x=x_range, y=[70, 70], mode='lines', showlegend=False,
-                             line=dict(color='#E74C3C', dash='dash', width=1),
-                             hoverinfo='none'), row=3, col=1)
-    fig.add_trace(go.Scatter(x=x_range, y=[35, 35], mode='lines', showlegend=False,
-                             line=dict(color='#2ECC71', dash='dash', width=1),
-                             hoverinfo='none'), row=3, col=1)
+        # 3. Close: mark to market and queue tomorrow's orders
+        for t in tickers:
+            if has_bar[t]:
+                last_close[t] = C[t][i]
+        if idle and not math.isnan(IC[i]):
+            idle_last = IC[i]
+        held_value = sum(p['shares'] * last_close[t] for t, p in positions.items())
+        idle_value = idle_shares * (idle_last or 0)
+        equity.append(cash + held_value + idle_value)
+        invested.append(held_value)
+        parked.append(idle_value)
 
-    fig.update_layout(
-        title=dict(text=f'{ticker} — Combined RSI + SMA backtest ({period})', font=dict(size=18)),
-        height=850,
-        hovermode='x unified',
-        template='plotly_dark',
-        legend=dict(orientation='h', yanchor='bottom', y=1.02, xanchor='right', x=1)
-    )
+        pending_sells = [(t, 'signal: ' + describe(signal_reasons(frames[t].iloc[i])))
+                         for t in positions if has_bar[t] and SELL[t][i]]
+        pending_buys  = [(t, describe(signal_reasons(frames[t].iloc[i])), ATR[t][i])
+                         for t in tickers if t not in positions and has_bar[t] and BUY[t][i]]
 
-    filename = f'{ticker}_backtest.html'
-    fig.write_html(filename)
-    print(f"\n  Chart saved → {filename} (open in your browser)")
+    equity = pd.Series(equity, index=calendar)
+    return {
+        'equity':   equity,
+        'exposure': pd.Series(invested, index=calendar) / equity,
+        'parked':   pd.Series(parked, index=calendar) / equity,
+        'trades':   pd.DataFrame(trades),
+        'open_pos': {t: p['shares'] * (last_close[t] - p['entry_price']) for t, p in positions.items()},
+    }
+
+
+def curve_stats(equity):
+    rets   = equity.pct_change().dropna()
+    years  = max((equity.index[-1] - equity.index[0]).days / 365.25, 1e-9)
+    total  = equity.iloc[-1] / equity.iloc[0] - 1
+    sharpe = rets.mean() / rets.std() * np.sqrt(252) if rets.std() > 0 else 0.0
+    return {
+        'total':  total * 100,
+        'cagr':   ((1 + total) ** (1 / years) - 1) * 100,
+        'maxdd':  ((equity / equity.cummax()) - 1).min() * 100,
+        'sharpe': sharpe,
+    }
+
+
+def yearly_returns(equity):
+    year_end = equity.groupby(equity.index.year).last()
+    base     = year_end.shift(1)
+    base.iloc[0] = equity.iloc[0]
+    return (year_end / base - 1) * 100
+
+
+def benchmark_curve(data, equity):
+    spy = data[BENCHMARK]['Close'].reindex(equity.index)
+    return spy / spy.iloc[0] * equity.iloc[0]
+
+
+def report(res, bench, tickers, cfg):
+    equity, trades = res['equity'], res['trades']
+    s, b = curve_stats(equity), curve_stats(bench)
+    idle = cfg.get('idle_cash_ticker') or 'none'
+    stops = (f"{cfg['atr_stop_multiple']}x ATR stop, {cfg['risk_per_trade_pct']}% risk per trade"
+             if cfg.get('risk_model') == 'atr' else f"{cfg['stop_loss_pct'] * 100:.0f}% stop, equal-size positions")
+    w = 66
+    print(f"\n{'=' * w}")
+    print(f"  PORTFOLIO BACKTEST  |  {equity.index[0].date()} -> {equity.index[-1].date()}")
+    print(f"  {len(tickers)} tickers | {stops} | idle cash: {idle}")
+    print(f"  {cfg.get('backtest_slippage_pct', 0) * 100:.2f}% slippage per fill, same rules as trader.py")
+    print(f"{'=' * w}")
+    print(f"  {'':<24}{'Strategy':>14}{'SPY buy & hold':>18}")
+    print(f"  {'Final value':<24}{equity.iloc[-1]:>14,.0f}{bench.iloc[-1]:>18,.0f}")
+    print(f"  {'Total return':<24}{s['total']:>+13.1f}%{b['total']:>+17.1f}%")
+    print(f"  {'CAGR':<24}{s['cagr']:>+13.1f}%{b['cagr']:>+17.1f}%")
+    print(f"  {'Max drawdown':<24}{s['maxdd']:>13.1f}%{b['maxdd']:>17.1f}%")
+    print(f"  {'Sharpe (rf=0)':<24}{s['sharpe']:>14.2f}{b['sharpe']:>18.2f}")
+    print(f"  {'Avg in signal trades':<24}{res['exposure'].mean() * 100:>13.0f}%")
+    if idle != 'none':
+        print(f"  {'Avg parked in ' + idle:<24}{res['parked'].mean() * 100:>13.0f}%")
+
+    print(f"\n  --- Return by calendar year ---")
+    ys, yb = yearly_returns(equity), yearly_returns(bench)
+    for year in ys.index:
+        mark = '  beat SPY' if ys[year] > yb[year] else ''
+        print(f"  {year}   strategy {ys[year]:>+7.1f}%   SPY {yb[year]:>+7.1f}%{mark}")
+
+    print(f"\n  --- Trades ---")
+    if trades.empty:
+        print("  No completed trades.")
+    else:
+        wins, losses = trades[trades.pnl > 0], trades[trades.pnl <= 0]
+        pf = wins.pnl.sum() / abs(losses.pnl.sum()) if len(losses) and losses.pnl.sum() else float('inf')
+        n_stops = trades.exit_reason.str.startswith('trailing stop').sum()
+        print(f"  Completed trades:    {len(trades)}  ({n_stops} trailing stops, {len(trades) - n_stops} signal exits)")
+        print(f"  Win rate:            {len(wins) / len(trades) * 100:.1f}%")
+        print(f"  Avg win / avg loss:  {wins.pnl_pct.mean() if len(wins) else 0:+.1f}% / "
+              f"{losses.pnl_pct.mean() if len(losses) else 0:+.1f}%")
+        print(f"  Profit factor:       {pf:.2f}")
+        print(f"  Avg position size:   {trades.size_pct.mean():.1f}% of portfolio")
+        print(f"  Avg hold:            {trades.hold_days.mean():.0f} days")
+        if len(trades) < 30:
+            print(f"  NOTE: under 30 trades — win rate and profit factor are mostly noise.")
+
+        print(f"\n  {'Ticker':<7}{'Trades':>7}{'Win rate':>10}{'P&L':>12}")
+        for t, g in trades.groupby('ticker'):
+            print(f"  {t:<7}{len(g):>7}{(g.pnl > 0).mean() * 100:>9.0f}%{g.pnl.sum():>+12,.0f}")
+
+    if res['open_pos']:
+        print(f"\n  Still holding: " + ', '.join(f"{t} ({v:+,.0f})" for t, v in res['open_pos'].items()))
+    print(f"\n  Results on years you tuned against are optimistic. Check other periods with")
+    print(f"  --start/--end and an unbiased ticker list with --universe sectors.")
+
+
+def save_chart(equity, bench, path):
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.7, 0.3],
+                        vertical_spacing=0.06,
+                        subplot_titles=('Portfolio value', 'Drawdown (%)'))
+    fig.add_trace(go.Scatter(x=equity.index, y=equity, name='Strategy',
+                             line=dict(color='#2ECC71', width=2)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=bench.index, y=bench, name='SPY buy & hold',
+                             line=dict(color='#95A5A6', width=1.5, dash='dash')), row=1, col=1)
+    for series, name, color in [(equity, 'Strategy', '#2ECC71'), (bench, 'SPY', '#95A5A6')]:
+        dd = (series / series.cummax() - 1) * 100
+        fig.add_trace(go.Scatter(x=dd.index, y=dd, name=f'{name} drawdown', showlegend=False,
+                                 line=dict(color=color, width=1)), row=2, col=1)
+    fig.update_layout(title='Portfolio backtest vs SPY', height=750, hovermode='x unified',
+                      template='plotly_dark',
+                      legend=dict(orientation='h', yanchor='bottom', y=1.02, xanchor='right', x=1))
+    fig.write_html(path)
+    print(f"\n  Chart saved -> {path}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Portfolio backtest using the live trading rules.')
+    parser.add_argument('--years', type=float, default=5, help='length of backtest ending today (default 5)')
+    parser.add_argument('--start', type=date.fromisoformat, help='start date YYYY-MM-DD (overrides --years)')
+    parser.add_argument('--end', type=date.fromisoformat, default=date.today(), help='end date YYYY-MM-DD')
+    parser.add_argument('--universe', choices=['watchlist', 'sectors'], default='watchlist',
+                        help="'watchlist' = config tickers, 'sectors' = the 11 S&P sector ETFs")
+    parser.add_argument('--tickers', help='comma-separated tickers (overrides --universe)')
+    parser.add_argument('--idle', help="idle-cash ETF, or 'none' (default: config idle_cash_ticker)")
+    parser.add_argument('--risk-model', choices=['atr', 'fixed'], help='default: config risk_model')
+    parser.add_argument('--no-chart', action='store_true', help='skip the HTML chart')
+    args = parser.parse_args()
+
+    cfg = dict(CONFIG)
+    if args.idle is not None:
+        cfg['idle_cash_ticker'] = None if args.idle.lower() == 'none' else args.idle.upper()
+    if args.risk_model:
+        cfg['risk_model'] = args.risk_model
+
+    if args.tickers:
+        tickers = [t.strip().upper() for t in args.tickers.split(',') if t.strip()]
+    else:
+        tickers = SECTOR_ETFS if args.universe == 'sectors' else cfg['tickers']
+
+    end   = args.end
+    start = args.start or end - timedelta(days=round(args.years * 365.25))
+
+    print(f"Downloading {len(tickers)} tickers...")
+    data = load_universe(tickers, start, end, extra=[cfg.get('idle_cash_ticker')])
+    res  = simulate(data, tickers, start, end, cfg)
+    bench = benchmark_curve(data, res['equity'])
+
+    report(res, bench, [t for t in tickers if t in data], cfg)
+    trades_path = os.path.join(BASE_DIR, 'backtest_trades.csv')
+    res['trades'].to_csv(trades_path, index=False)
+    print(f"  Trade list saved -> {trades_path}")
+    if not args.no_chart:
+        save_chart(res['equity'], bench, os.path.join(BASE_DIR, 'backtest.html'))
+
 
 if __name__ == '__main__':
-    for ticker in ['AAPL', 'AVGO', 'ASML', 'GS', 'BLK', 'COST', 'IWM', 'XLK', 'SOXX']:
-        backtest(ticker, '5y', 10000.0, stop_loss_pct=0.07)
+    main()
