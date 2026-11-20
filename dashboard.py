@@ -1,16 +1,15 @@
 import os, time, sys, subprocess, threading, webbrowser
 from datetime import datetime
-from dotenv import load_dotenv
 from flask import Flask, jsonify
-from alpaca.trading.client import TradingClient
-from strategy import get_data, add_indicators, generate_rsi_signals, generate_sma_signals
+from common import BASE_DIR, CONFIG, get_client, open_trailing_stops, stop_level, trading_mode
+from safety import halt_reason
+from strategy import compute_signals, get_data, split_incomplete_bar, strategy_params
 
-load_dotenv()
-
-import json
-with open('config.json') as f:
-    _cfg = json.load(f)
-TICKERS = _cfg['tickers']
+TICKERS          = CONFIG['tickers']
+PARAMS           = strategy_params(CONFIG)
+STARTING_CAPITAL = CONFIG['starting_capital']
+IDLE             = CONFIG.get('idle_cash_ticker')
+PORT             = 5001
 app = Flask(__name__)
 
 # --- Signal cache: fetches all tickers once, reuses for 5 minutes ---
@@ -24,27 +23,23 @@ def get_signals():
     result = {}
     for ticker in TICKERS:
         try:
-            df = get_data(ticker, period='2y')
-            df = add_indicators(df)
-            df = generate_rsi_signals(df, rsi_oversold=35, rsi_overbought=70)
-            df = generate_sma_signals(df)
+            # Same inputs as trader.py: signals from the last *completed* bar
+            completed, live_price = split_incomplete_bar(get_data(ticker, period='2y'))
+            df  = compute_signals(completed, **PARAMS)
             row = df.iloc[-1]
             result[ticker] = {
-                'price':      round(float(row['Close']), 2),
+                'price':      round(live_price, 2),
                 'rsi':        round(float(row['rsi']), 1),
                 'rsi_signal': row['rsi_signal'],
-                'sma_signal': row['sma_signal']
+                'sma_signal': row['sma_signal'],
+                'bar_date':   df.index[-1].strftime('%b %d')
             }
-        except:
-            result[ticker] = {'price': None, 'rsi': None,
+        except Exception:
+            result[ticker] = {'price': None, 'rsi': None, 'bar_date': None,
                               'rsi_signal': 'error', 'sma_signal': 'error'}
     _cache = result
     _cache_time = time.time()
     return result
-
-def get_client():
-    return TradingClient(os.getenv('ALPACA_API_KEY'),
-                         os.getenv('ALPACA_SECRET_KEY'), paper=True)
 
 @app.route('/api/data')
 def api_data():
@@ -53,11 +48,13 @@ def api_data():
         account = client.get_account()
         pv      = float(account.portfolio_value)
         cash    = float(account.cash)
+        stops   = open_trailing_stops(client)
 
         positions = []
         for p in client.get_all_positions():
             entry   = float(p.avg_entry_price)
             current = float(p.current_price)
+            stop    = stop_level(stops.get(p.symbol))   # live trailing stop held at Alpaca
             positions.append({
                 'symbol':  p.symbol,
                 'qty':     int(float(p.qty)),
@@ -65,21 +62,27 @@ def api_data():
                 'current': round(current, 2),
                 'pnl':     round(float(p.unrealized_pl), 2),
                 'pnl_pct': round((current - entry) / entry * 100, 2),
-                'stop':    round(entry * 0.93, 2),
+                'stop':    round(stop, 2) if stop else None,
+                'idle':    p.symbol == IDLE,   # parked idle cash, intentionally has no stop
                 'value':   round(float(p.market_value), 2)
             })
 
         try:
-            with open('trades.log') as f:
+            with open(os.path.join(BASE_DIR, 'trades.log')) as f:
                 log = [l.strip() for l in f.readlines()[-15:] if l.strip()]
-        except:
+        except OSError:
             log = []
 
         return jsonify({
             'portfolio_value': round(pv, 2),
             'cash':            round(cash, 2),
-            'total_pnl':       round(pv - 100000, 2),
-            'total_pnl_pct':   round((pv - 100000) / 100000 * 100, 2),
+            'total_pnl':       round(pv - STARTING_CAPITAL, 2),
+            'total_pnl_pct':   round((pv - STARTING_CAPITAL) / STARTING_CAPITAL * 100, 2),
+            'max_positions':   CONFIG['max_positions'],
+            'mode':            trading_mode(),
+            'halted':          halt_reason(),
+            'rsi_oversold':    CONFIG['rsi_oversold'],
+            'rsi_overbought':  CONFIG['rsi_overbought'],
             'positions':       positions,
             'signals':         get_signals(),
             'log':             log,
@@ -92,9 +95,9 @@ def api_data():
 def api_run():
     try:
         result = subprocess.run(
-            [sys.executable, 'trader.py'],
-            capture_output=True, text=True, timeout=60,
-            cwd=os.path.dirname(os.path.abspath(__file__))
+            [sys.executable, os.path.join(BASE_DIR, 'trader.py')],
+            capture_output=True, text=True, timeout=300,   # waits for fills now
+            cwd=BASE_DIR
         )
         return jsonify({'status': 'ok', 'output': result.stdout + result.stderr})
     except Exception as e:
@@ -163,11 +166,12 @@ tr:last-child td{border-bottom:none}
 </div>
 
 <div class="main">
+  <div id="halt-banner" style="display:none;background:#3d1f1f;border:1px solid #f85149;color:#f85149;border-radius:10px;padding:14px 20px;margin-bottom:20px;font-size:14px"></div>
   <div class="stats">
     <div class="stat"><div class="stat-label">Portfolio value</div><div class="stat-value" id="pv">—</div></div>
     <div class="stat"><div class="stat-label">Cash available</div><div class="stat-value" id="cash">—</div></div>
     <div class="stat"><div class="stat-label">Total P&amp;L</div><div class="stat-value" id="pnl">—</div><div class="stat-sub" id="pnl-pct">—</div></div>
-    <div class="stat"><div class="stat-label">Positions</div><div class="stat-value" id="pos-count">—</div><div class="stat-sub">of 8 slots</div></div>
+    <div class="stat"><div class="stat-label">Positions</div><div class="stat-value" id="pos-count">—</div><div class="stat-sub" id="slots">—</div></div>
   </div>
 
   <div class="section">
@@ -176,7 +180,7 @@ tr:last-child td{border-bottom:none}
   </div>
 
   <div class="section">
-    <div class="section-title">Market signals</div>
+    <div class="section-title">Market signals (from the last completed daily bar)</div>
     <div class="signals-grid" id="signals"><div class="empty">Loading signals — this takes ~10 seconds on first load...</div></div>
   </div>
 
@@ -205,7 +209,7 @@ function renderPositions(positions) {
     $('positions').innerHTML = '<div class="empty">No open positions</div>';
     return;
   }
-  let h = '<table><thead><tr><th>Symbol</th><th>Shares</th><th>Entry</th><th>Current</th><th>P&amp;L</th><th>P&amp;L %</th><th>Stop @</th><th>Value</th></tr></thead><tbody>';
+  let h = '<table><thead><tr><th>Symbol</th><th>Shares</th><th>Entry</th><th>Current</th><th>P&amp;L</th><th>P&amp;L %</th><th>Trailing stop</th><th>Value</th></tr></thead><tbody>';
   for (const p of positions) {
     const c = colorCls(p.pnl);
     h += `<tr>
@@ -215,21 +219,21 @@ function renderPositions(positions) {
       <td>${fmtUSD(p.current)}</td>
       <td class="${c}">${p.pnl>=0?'+':'-'}${fmtUSD(p.pnl)}</td>
       <td class="${c}">${p.pnl_pct>=0?'+':''}${p.pnl_pct.toFixed(2)}%</td>
-      <td class="red">${fmtUSD(p.stop)}</td>
+      <td class="${p.idle ? 'gray' : 'red'}">${p.idle ? 'idle cash' : p.stop != null ? fmtUSD(p.stop) : 'NOT SET'}</td>
       <td>${fmtUSD(p.value)}</td>
     </tr>`;
   }
   $('positions').innerHTML = h + '</tbody></table>';
 }
 
-function renderSignals(signals) {
+function renderSignals(signals, oversold, overbought) {
   let h = '';
   for (const [ticker, s] of Object.entries(signals)) {
-    const rsiCls = !s.rsi ? 'gray' : s.rsi < 35 ? 'green' : s.rsi > 70 ? 'red' : 'gray';
+    const rsiCls = !s.rsi ? 'gray' : s.rsi < oversold ? 'green' : s.rsi > overbought ? 'red' : 'gray';
     h += `<div class="sig-card">
       <div class="sig-ticker">${ticker}</div>
       <div class="sig-price">${s.price ? '$'+s.price.toLocaleString() : '—'}</div>
-      <div class="sig-rsi">RSI: <span class="${rsiCls}">${s.rsi||'—'}</span></div>
+      <div class="sig-rsi">RSI: <span class="${rsiCls}">${s.rsi||'—'}</span>${s.bar_date ? ` <span class="gray">(${s.bar_date} close)</span>` : ''}</div>
       <div class="badges">
         <span class="badge ${badgeCls(s.rsi_signal)}">RSI: ${s.rsi_signal.toUpperCase()}</span>
         <span class="badge ${badgeCls(s.sma_signal)}">SMA: ${s.sma_signal.toUpperCase()}</span>
@@ -259,7 +263,11 @@ async function loadData() {
     const d = await fetch('/api/data').then(r => r.json());
     if (d.error) { $('updated').textContent = 'Error: ' + d.error; return; }
 
-    $('updated').textContent = 'Updated ' + d.updated;
+    $('updated').textContent = d.mode.toUpperCase() + ' · Updated ' + d.updated;
+    const banner = $('halt-banner');
+    banner.style.display = d.halted ? 'block' : 'none';
+    banner.textContent = d.halted ? 'HALTED — no new buys (stops and exits still active): ' + d.halted
+                                    + '  ·  run `python trader.py --resume` to clear' : '';
     $('pv').textContent   = '$' + d.portfolio_value.toLocaleString('en-US', {minimumFractionDigits:2});
     $('cash').textContent = '$' + d.cash.toLocaleString('en-US', {minimumFractionDigits:2});
 
@@ -267,10 +275,11 @@ async function loadData() {
     pnlEl.textContent  = (d.total_pnl >= 0 ? '+' : '-') + fmtUSD(d.total_pnl);
     pnlEl.className    = 'stat-value ' + colorCls(d.total_pnl);
     $('pnl-pct').textContent = (d.total_pnl_pct >= 0 ? '+' : '') + d.total_pnl_pct.toFixed(2) + '%';
-    $('pos-count').textContent = d.positions.length;
+    $('pos-count').textContent = d.positions.filter(p => !p.idle).length;
+    $('slots').textContent = 'of ' + d.max_positions + ' slots';
 
     renderPositions(d.positions);
-    renderSignals(d.signals);
+    renderSignals(d.signals, d.rsi_oversold, d.rsi_overbought);
     renderLog(d.log);
   } catch(e) {
     $('updated').textContent = 'Connection error';
@@ -296,6 +305,6 @@ setInterval(loadData, 60000);
 </html>"""
 
 if __name__ == '__main__':
-    threading.Timer(1.5, lambda: webbrowser.open('http://localhost:5001')).start()
-    print("Dashboard running at http://localhost:5000  —  press Ctrl+C to stop")
-    app.run(debug=False, port=5001, use_reloader=False)
+    threading.Timer(1.5, lambda: webbrowser.open(f'http://localhost:{PORT}')).start()
+    print(f"Dashboard running at http://localhost:{PORT}  —  press Ctrl+C to stop")
+    app.run(debug=False, port=PORT, use_reloader=False)

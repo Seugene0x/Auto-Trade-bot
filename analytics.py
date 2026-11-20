@@ -1,22 +1,20 @@
 import os
-from dotenv import load_dotenv
-from alpaca.trading.client import TradingClient
 from alpaca.trading.requests import GetOrdersRequest
 from alpaca.trading.enums import QueryOrderStatus
 from datetime import datetime
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+from common import BASE_DIR, CONFIG, get_client, open_trailing_stops, stop_level
 
-load_dotenv()
+STARTING_CAPITAL = float(CONFIG['starting_capital'])
+IDLE             = CONFIG.get('idle_cash_ticker')
 
-STARTING_CAPITAL = 100_000.0
 
-def get_client():
-    return TradingClient(
-        os.getenv('ALPACA_API_KEY'),
-        os.getenv('ALPACA_SECRET_KEY'),
-        paper=True
-    )
+def fmt_stop(symbol, stops):
+    if symbol == IDLE:
+        return 'idle cash'
+    stop = stop_level(stops.get(symbol))
+    return f'${stop:.2f}' if stop else 'NOT SET'
 
 def get_completed_trades(client):
     try:
@@ -27,7 +25,8 @@ def get_completed_trades(client):
         print(f"Could not fetch orders: {e}")
         return []
 
-    filled    = [o for o in orders if str(o.status.value) == 'filled']
+    # Idle-cash fund moves are cash management, not trades — keep them out of the stats
+    filled    = [o for o in orders if str(o.status.value) == 'filled' and o.symbol != IDLE]
     by_symbol = {}
     for o in filled:
         sym = o.symbol
@@ -78,7 +77,7 @@ def print_report(client, trades):
     print(f"\n{'='*60}")
     print(f"  PERFORMANCE REPORT  |  {datetime.now().strftime('%B %d, %Y')}")
     print(f"{'='*60}")
-    print(f"  Starting capital:    $100,000.00")
+    print(f"  Starting capital:    ${STARTING_CAPITAL:>12,.2f}")
     print(f"  Portfolio value:     ${pv:>12,.2f}")
     print(f"  Cash available:      ${cash:>12,.2f}")
     print(f"  Total P&L:           ${total_pnl:>+12,.2f}  ({total_pnl_pct:+.2f}%)")
@@ -135,6 +134,7 @@ def print_report(client, trades):
     print(f"{'='*60}")
 
     positions = client.get_all_positions()
+    stops     = open_trailing_stops(client)
     if not positions:
         print("  No open positions.")
     else:
@@ -146,9 +146,9 @@ def print_report(client, trades):
             print(f"  {p.symbol:<6}  {int(float(p.qty))} shares  "
                   f"Entry: ${entry:.2f}  Now: ${current:.2f}  "
                   f"P&L: ${pnl:>+,.2f} ({pnl_pct:+.1f}%)  "
-                  f"Stop @ ${entry * 0.93:.2f}")
+                  f"Trailing stop: {fmt_stop(p.symbol, stops)}")
 
-def generate_chart(trades, positions):
+def generate_chart(trades, positions, stops):
     fig = make_subplots(
         rows=2, cols=2,
         subplot_titles=(
@@ -201,7 +201,7 @@ def generate_chart(trades, positions):
                            font=dict(color='#8b949e', size=14),
                            row=1, col=1)
 
-    headers = ['Symbol', 'Shares', 'Entry', 'Current', 'P&L', 'Stop']
+    headers = ['Symbol', 'Shares', 'Entry', 'Current', 'P&L', 'Trailing stop']
     if positions:
         rows = []
         for p in positions:
@@ -211,7 +211,7 @@ def generate_chart(trades, positions):
             rows.append([
                 p.symbol, int(float(p.qty)),
                 f'${entry:.2f}', f'${current:.2f}',
-                f'${pnl:+,.2f}', f'${entry * 0.93:.2f}'
+                f'${pnl:+,.2f}', fmt_stop(p.symbol, stops)
             ])
         cell_values = list(zip(*rows))
     else:
@@ -234,12 +234,13 @@ def generate_chart(trades, positions):
         template='plotly_dark'
     )
 
-    fig.write_html('performance.html')
-    print(f"\n  Chart saved -> performance.html (open in your browser)")
+    path = os.path.join(BASE_DIR, 'performance.html')
+    fig.write_html(path)
+    print(f"\n  Chart saved -> {path} (open in your browser)")
 
 if __name__ == '__main__':
     client    = get_client()
     trades    = get_completed_trades(client)
     positions = client.get_all_positions()
     print_report(client, trades)
-    generate_chart(trades, positions)
+    generate_chart(trades, positions, open_trailing_stops(client))
