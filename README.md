@@ -1,62 +1,97 @@
 # Trading Bot
 
-An automated stock trading bot built in Python using the Alpaca Markets API. The bot scans a watchlist of stocks daily, generates buy and sell signals using a combined RSI, SMA crossover, MACD, and volume strategy, manages trailing stop-losses, and sends real-time Discord notifications. Includes a web dashboard, backtesting engine, and performance analytics.
+[![tests](https://github.com/seby0x/Auto-Trade-bot/actions/workflows/tests.yml/badge.svg)](https://github.com/seby0x/Auto-Trade-bot/actions/workflows/tests.yml)
+
+An automated stock trading bot built in Python using the Alpaca Markets API. The bot scans a watchlist of stocks daily, generates buy and sell signals using a combined RSI, SMA crossover, MACD, and volume strategy, protects every position with a trailing stop held at the broker, and sends real-time Discord notifications. Includes a web dashboard, a portfolio backtesting engine, and performance analytics.
 
 ---
 
 ## Features
 
-- **Automated trading** — runs daily at 9:35 AM ET via cron, placing real paper trades through Alpaca
-- **Combined strategy** — RSI oversold/overbought + SMA golden/death cross + MACD confirmation + volume filter
-- **Trailing stop-loss** — dynamically moves the stop-loss upward as positions gain, locking in profit
-- **Web dashboard** — live browser UI showing portfolio value, open positions, signals, and trade log
-- **Backtesting engine** — test any strategy against 5 years of historical data with interactive Plotly charts
-- **Performance analytics** — win rate, Sharpe ratio, profit factor, max drawdown, cumulative P&L chart
-- **Discord notifications** — real-time alerts for buys, sells, stop-losses, daily scans, weekly summaries, and crashes
-- **Portfolio tracking** — daily portfolio value saved to CSV for long-term growth analysis
-- **Log rotation** — automatic 30-day rolling log with archiving
-- **Config-driven** — all parameters controlled from `config.json`, no code changes needed
+- **Automated trading** — runs every weekday at 9:35 AM via launchd (catches up automatically if the Mac was asleep), placing paper trades through Alpaca
+- **Combined strategy** — RSI dip-buy + SMA golden/death cross + MACD momentum + volume filter
+- **Broker-side trailing stop** — a 7% trailing stop order sits at Alpaca for every position, so it's enforced intraday even when the laptop is off
+- **No look-ahead** — signals are computed only on completed daily bars, never on today's half-formed bar
+- **Concentration limit** — caps how many overlapping tech positions can be open at once
+- **Idle cash put to work** — money not in a trade is parked in a Treasury-bill ETF (BIL) and sold automatically to fund new buys
+- **Optional volatility-based risk** — ATR-sized stops and positions (`risk_model: "atr"`)
+- **Web dashboard** — live browser UI showing portfolio value, open positions with live stop levels, signals, and trade log
+- **Portfolio backtest** — simulates the exact live rules across the whole watchlist, benchmarked against SPY
+- **Performance analytics** — win rate, profit factor, max drawdown, cumulative P&L chart
+- **Discord notifications** — buys, sells, trailing-stop exits, daily scans, weekly summaries, and crashes
+- **Safety rails** — paper/live account lock, halt switch, loss circuit breaker, price and stale-data checks, order caps, missed-run alerts
+- **Dry-run mode** — see what the bot would do without placing orders
+- **Config-driven** — all parameters controlled from `config.json`
 
 ---
 
 ## Strategy
 
-The bot uses a multi-confirmation approach to filter out weak signals and only enter high-conviction trades.
+All rules live in `strategy.py` (`compute_signals`), which the live bot, the backtest, and the dashboard all share — so the backtest tests exactly what runs live.
 
-**Buy signal — all four conditions must be true:**
-- RSI below the oversold threshold (default: 35)
-- Price above the 200-day SMA (uptrend filter)
-- MACD line above the signal line (bullish momentum)
-- Volume above the 20-day average (conviction filter)
+Signals are calculated on the **last completed daily bar** (yesterday's close) and acted on at the 9:35 AM run.
 
-**Sell signal — either condition triggers an exit:**
-- RSI above the overbought threshold (default: 70) AND MACD turning bearish
-- SMA 50 crosses below SMA 200 (death cross)
+**Buy signal — either rule:**
+- **RSI dip-buy** — all four must be true:
+  - RSI was below the oversold threshold (default 35) at some point in the last 3 days
+  - MACD histogram is rising (momentum turning up)
+  - Volume above its 20-day average
+  - Price above the 200-day SMA (uptrend filter)
+- **Golden cross** — SMA 50 crossed above SMA 200 on above-average volume within the last 3 days (and is still above)
+
+**Sell signal — either rule:**
+- RSI above the overbought threshold (default 70) AND MACD below its signal line
+- Death cross — SMA 50 crossed below SMA 200 within the last 3 days (and is still below)
+
+The 3-day window (`signal_lookback_days`) means a single missed run doesn't lose a one-day crossover event. A buy is never placed while a sell signal is active.
 
 **Trailing stop-loss:**
-- Initialized at 7% below entry price
-- Tracks the highest price reached (high water mark)
-- Stop moves up automatically as the position gains
-- Exits immediately if price drops 7% below the high water mark
+- Placed at Alpaca as a `trailing_stop` order (7% trail) immediately after every buy fill
+- Alpaca tracks the high-water mark and executes the stop intraday
+- Each run checks that every position has a stop and re-creates any that are missing
+- Stop exits are reported to Discord on the next run
+
+**Position sizing and limits:**
+- `risk_model: "fixed"` (default): each buy is `portfolio value / max_positions` with a 7% trailing stop
+- `risk_model: "atr"`: the stop trails 3× ATR (the stock's average daily range) below the high, and each position is sized so hitting the stop loses 0.5% of the portfolio (max 15% per position). Volatile names get smaller positions and wider stops
+- Sells execute before buys on each run; no margin is ever used
+- At most 4 positions at a time from the overlapping US tech group (MSFT, NVDA, META, GOOGL, AMD, QQQ, XLK, SOXX) — configurable via `position_groups`
+
+**Idle cash:**
+- Cash not in a trade is parked in `idle_cash_ticker` (default BIL, a Treasury-bill ETF) so it earns interest instead of 0%
+- When a buy signal needs money, the bot sells just enough of the idle fund first; leftover cash is swept back in at the end of each run
+- 1% of the portfolio is kept as cash so market orders never come up short
+- Set `idle_cash_ticker` to `null` to keep cash idle, or to an S&P 500 fund such as `IVV` to stay in the market between trades (much higher returns *and* drawdowns — see below). Don't use a ticker that's also in `tickers` (e.g. SPY)
 
 ---
 
-## Backtesting Results
+## Backtest Results
 
-Strategy tested against 5 years of historical data with a $10,000 starting capital and 7% stop-loss.
+Portfolio backtests with $100,000 starting capital, 0.05% slippage per fill, and the same rules and order of operations as the live bot. Each setup was tested on **three separate 5-year periods** and **two ticker lists**: the watchlist, and the 11 S&P sector ETFs (a list picked without hindsight).
 
-| Ticker | Strategy Return | Buy & Hold | Win Rate | Stop-losses | Max Drawdown |
-|--------|----------------|------------|----------|-------------|--------------|
-| NVDA   | +158%          | +949%      | 100%     | 0           | -20.85%      |
-| MSFT   | +44%           | +44%       | 71.4%    | 1           | -9.82%       |
-| SOXX   | +103%          | +333%      | 75%      | 1           | -12.53%      |
-| IWM    | +41%           | +38%       | 71.4%    | 2           | -18.26%      |
-| QQQ    | +61%           | +110%      | 85.7%    | 1           | -14.31%      |
-| SPY    | +37%           | +84%       | 85.7%    | 1           | -12.69%      |
-| V      | +43%           | +45%       | 83.3%    | 0           | -11.86%      |
-| AMD    | +122%          | +507%      | 85.7%    | 1           | -14.03%      |
+Annual return (CAGR) / worst drawdown:
 
-Stocks added to watchlist only after passing three criteria: win rate above 60%, fewer than 2 stop-losses hit, and max drawdown under 25%.
+| Setup | 2011–15 | 2016–20 | 2021–26 |
+|---|---|---|---|
+| Watchlist, idle cash in **BIL** (default) | +2.0% / -5.3% | +2.6% / -9.8% | +7.6% / -5.5% |
+| Watchlist, idle cash in IVV | +12.8% / -18.3% | +15.9% / -34.0% | +15.5% / -25.2% |
+| Watchlist, cash left idle (old behaviour) | +2.2% / -5.2% | +2.0% / -9.9% | +5.2% / -8.3% |
+| Sector ETFs, idle cash in BIL | +3.1% / -4.6% | +2.0% / -8.0% | +6.6% / -5.2% |
+| Sector ETFs, idle cash in IVV | +12.5% / -17.4% | +15.1% / -30.8% | +13.7% / -21.5% |
+| **SPY buy & hold** | +12.2% / -18.6% | +15.5% / -33.7% | +13.4% / -24.5% |
+
+**What the tests show:**
+- **The signals don't beat the market on their own.** On the unbiased sector ETFs, the IVV version tracks SPY to within about ±0.5% a year. The watchlist does slightly better, but it was assembled knowing that NVDA and AMD went on to soar, so part of that is hindsight.
+- **BIL keeps the low-risk profile and adds interest.** Drawdowns stay under 10%. It helps most when interest rates are high (2021–26) and adds nothing when rates are near zero (2011–15).
+- **ATR stops (`risk_model: "atr"`) lowered returns in all 18 comparisons** against the fixed 7% stop, while usually shrinking drawdowns. It's available but off by default.
+
+Reproduce or extend these with:
+
+```bash
+python3 backtest.py --start 2016-01-01 --end 2020-12-31
+python3 backtest.py --universe sectors                 # no-hindsight ticker list
+python3 backtest.py --idle IVV --risk-model atr        # compare setups
+```
 
 ---
 
@@ -66,7 +101,35 @@ Stocks added to watchlist only after passing three criteria: win rate above 60%,
 MSFT, NVDA, META, GOOGL, AMD, V, SPY, QQQ, IWM, XLK, SOXX
 ```
 
-All tickers are individually backtested before being added. Tickers that failed (TSLA, AMZN, ORCL, LLY, BLK) are excluded.
+Note that this list is heavily weighted toward US large-cap tech — QQQ, XLK and SOXX all hold NVDA, MSFT and AMD. The `us_tech` position cap limits how much of that overlap the bot can hold at once; adding less-correlated tickers (other sectors, bonds, commodities) would diversify further.
+
+---
+
+## Safety Rails
+
+All in `safety.py`, configured under `"safety"` in `config.json`. "Halted" always means **no new buys** — trailing stops and sell signals keep working, so a halt never leaves positions unprotected.
+
+| Rail | What it does | Setting |
+|---|---|---|
+| Account lock | Refuses to run if the Alpaca account doesn't match `trading_mode` (paper accounts start with `PA`) or is blocked | `trading_mode` |
+| Live-trading guard | Live mode needs separate `ALPACA_LIVE_API_KEY` / `ALPACA_LIVE_SECRET_KEY` **and** `CONFIRM_LIVE_TRADING=yes` in `.env` | — |
+| Halt switch | `python3 trader.py --halt "reason"` stops new buys until `--resume` | — |
+| Daily loss breaker | Auto-halts if the portfolio fell more than this since the last run | `max_daily_loss_pct` (3) |
+| Drawdown breaker | Auto-halts if the portfolio is this far below its peak (peak resets on `--resume`) | `max_drawdown_pct` (15) |
+| Price cross-check | Skips a buy if the yfinance price differs from Alpaca's own feed | `max_price_deviation_pct` (5) |
+| Stale-data check | Skips a ticker if its latest bar isn't from the last completed trading session | — |
+| Order caps | Limits new positions per run, and rejects any single order above a share of the portfolio | `max_new_positions_per_run` (4), `max_order_pct` (20) |
+| Margin check | Halts if account cash ever goes negative (the bot is designed never to borrow) | — |
+| Missed-run alert | Discord alert listing trading days the bot didn't run | — |
+| Run lock | Only one `trader.py` can trade at a time (e.g. scheduled run + dashboard button) | — |
+
+```bash
+python3 trader.py --status            # mode, halt state, loss-limit headroom
+python3 trader.py --halt "on vacation"
+python3 trader.py --resume
+```
+
+The default loss limits suit the BIL setup (historical worst drawdown under 10%). With `idle_cash_ticker: "IVV"` the bot moves with the market, so raise them or they'll trip in ordinary selloffs.
 
 ---
 
@@ -74,16 +137,24 @@ All tickers are individually backtested before being added. Tickers that failed 
 
 ```
 trading-bot/
-├── trader.py              # Main bot — runs daily, places orders, manages stops
-├── strategy.py            # Signal generation — RSI, SMA, MACD, volume indicators
-├── backtest.py            # Backtesting engine with Plotly chart output
+├── trader.py              # Main bot — runs daily, places orders, manages broker-side stops
+├── strategy.py            # Signal generation — RSI, SMA, MACD, volume (shared by everything)
+├── common.py              # Shared config loading, Alpaca client, position-group and stop helpers
+├── safety.py              # Safety rails: account lock, halt switch, circuit breaker, data checks
+├── backtest.py            # Portfolio backtest using the live rules, with Plotly chart output
 ├── dashboard.py           # Flask web dashboard
 ├── analytics.py           # Performance report and analytics charts
 ├── config.json            # All configurable parameters
+├── install_schedule.sh    # Installs/uninstalls the launchd schedule (macOS)
 ├── test_connection.py     # Verify Alpaca API and yfinance connection
+├── tests/                 # pytest suite — fake Alpaca client, synthetic prices, no API keys needed
+├── requirements.txt       # Pinned runtime dependencies (requirements-dev.txt adds pytest)
+├── .github/workflows/     # CI: runs the test suite on every push and pull request
 ├── .env                   # API keys (never committed)
 └── .gitignore
 ```
+
+Runtime files (git-ignored): `trades.log*`, `launchd.log`, `bot_state.json`, `portfolio_history.csv`, `backtest_trades.csv`, `*.html`, `HALT`, `.trader.lock`.
 
 ---
 
@@ -91,7 +162,7 @@ trading-bot/
 
 ### Requirements
 
-- Python 3.9+
+- Python 3.11+ (CI tests on 3.13)
 - macOS, Linux, or Windows
 - Free [Alpaca Markets](https://alpaca.markets) paper trading account
 
@@ -99,15 +170,15 @@ trading-bot/
 
 ```bash
 # Clone the repository
-git clone https://github.com/Seugene0x/trading-bot.git
-cd trading-bot
+git clone https://github.com/seby0x/Auto-Trade-bot.git
+cd Auto-Trade-bot
 
 # Create and activate virtual environment
 python3 -m venv venv
 source venv/bin/activate  # Windows: venv\Scripts\activate
 
 # Install dependencies
-pip install alpaca-py yfinance pandas numpy ta python-dotenv flask plotly requests
+pip install -r requirements.txt        # or requirements-dev.txt to also run the tests
 ```
 
 ### Configuration
@@ -118,18 +189,49 @@ Create a `.env` file in the root folder:
 ALPACA_API_KEY=your_api_key_here
 ALPACA_SECRET_KEY=your_secret_key_here
 DISCORD_WEBHOOK_URL=your_webhook_url_here  # optional
+
+# Only for live trading — see Safety Rails before using
+# ALPACA_LIVE_API_KEY=...
+# ALPACA_LIVE_SECRET_KEY=...
+# CONFIRM_LIVE_TRADING=yes
 ```
 
 Edit `config.json` to customize the strategy:
 
 ```json
 {
+  "trading_mode": "paper",
+  "safety": {
+    "max_daily_loss_pct": 3,
+    "max_drawdown_pct": 15,
+    "max_new_positions_per_run": 4,
+    "max_order_pct": 20,
+    "max_price_deviation_pct": 5
+  },
+
   "tickers": ["MSFT", "NVDA", "META", "GOOGL", "AMD", "V", "SPY", "QQQ", "IWM", "XLK", "SOXX"],
-  "stop_loss_pct": 0.07,
   "max_positions": 11,
   "rsi_oversold": 35,
   "rsi_overbought": 70,
-  "starting_capital": 100000
+  "signal_lookback_days": 3,
+  "starting_capital": 100000,
+
+  "risk_model": "fixed",
+  "stop_loss_pct": 0.07,
+  "atr_stop_multiple": 3,
+  "risk_per_trade_pct": 0.5,
+  "max_position_pct": 15,
+
+  "idle_cash_ticker": "BIL",
+  "idle_cash_buffer_pct": 1.0,
+
+  "position_groups": {
+    "us_tech": {
+      "tickers": ["MSFT", "NVDA", "META", "GOOGL", "AMD", "QQQ", "XLK", "SOXX"],
+      "max_positions": 4
+    }
+  },
+  "backtest_slippage_pct": 0.0005
 }
 ```
 
@@ -148,20 +250,27 @@ Expected output: your paper account balance and 5 days of AAPL price data.
 ### Run the bot manually
 
 ```bash
-python3 trader.py
+python3 trader.py            # normal run (paper account by default)
+python3 trader.py --dry-run  # log what it would do — no orders, no file writes, no Discord
+python3 trader.py --status   # safety status; see Safety Rails for --halt / --resume
 ```
 
-### Automate with cron (macOS/Linux)
+### Schedule it (macOS)
 
 ```bash
-crontab -e
+./install_schedule.sh              # runs weekdays at 9:35 AM local time
+./install_schedule.sh --uninstall
 ```
 
-Add this line to run every weekday at 9:35 AM ET:
+This uses launchd rather than cron: cron silently skips jobs while the Mac is asleep, whereas launchd runs a missed job as soon as the Mac wakes. The installer also removes any old `trader.py` cron entry so the bot doesn't run twice.
 
+To make sure the Mac is awake for the run, also schedule a wake (needs your password):
+
+```bash
+sudo pmset repeat wakeorpoweron MTWRF 09:30:00
 ```
-35 9 * * 1-5 /path/to/venv/bin/python3 /path/to/trading-bot/trader.py >> /path/to/trading-bot/trades.log 2>&1
-```
+
+On Linux, use cron: `35 9 * * 1-5 /path/to/venv/bin/python3 /path/to/trading-bot/trader.py`
 
 ### Launch the dashboard
 
@@ -174,10 +283,24 @@ Opens automatically at `http://localhost:5001`
 ### Run a backtest
 
 ```bash
-python3 backtest.py
+python3 backtest.py                    # last 5 years, settings from config.json
+python3 backtest.py --years 10
+python3 backtest.py --start 2020-01-01 --end 2023-12-31
+python3 backtest.py --universe sectors # the 11 S&P sector ETFs instead of the watchlist
+python3 backtest.py --tickers XLV,XLF,GLD,TLT
+python3 backtest.py --idle none --risk-model fixed   # override config settings
 ```
 
-Generates interactive HTML charts for each ticker in the watchlist.
+Prints a report comparing the strategy to SPY (overall and per year), saves every trade to `backtest_trades.csv`, and writes an interactive equity/drawdown chart to `backtest.html`.
+
+### Run the tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+The suite (52 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the backtester's fills and trailing stops, idle-cash funding, and every safety rail. GitHub Actions runs it on every push.
 
 ### View performance analytics
 
@@ -193,9 +316,10 @@ Prints a full performance report to the terminal and generates `performance.html
 
 The web dashboard shows:
 
+- Paper/live mode, and a red banner whenever the bot is halted
 - Portfolio value, cash, and total P&L
-- Open positions with live P&L, entry price, and trailing stop price
-- Signal status for all 11 tickers (RSI value, RSI signal, SMA signal)
+- Open positions with live P&L, entry price, and the current trailing-stop level from Alpaca (flagged `NOT SET` if a position is unprotected; the idle-cash fund is labelled `idle cash`)
+- Signal status for every ticker (RSI value, RSI signal, SMA signal) as of the last completed bar
 - Color-coded trade log (green = buy, red = sell, orange = stop-loss)
 - Run Bot Now button to trigger the strategy manually
 
@@ -205,12 +329,13 @@ The web dashboard shows:
 
 When a Discord webhook URL is configured, the bot sends:
 
-- **Green embed** — buy order placed with ticker, shares, price, allocation, and stop
-- **Red embed** — sell order placed with ticker, shares, price, and signal
-- **Orange embed** — trailing stop triggered with entry, high water mark, exit, and P&L
+- **Green embed** — buy filled, with shares, fill price, allocation, initial stop, and which rule triggered it
+- **Red embed** — sell filled, with entry, exit, P&L, and which rule triggered it
+- **Orange embed** — trailing stop executed by Alpaca (reported on the next run), with entry, high-water mark, exit, and P&L
 - **Blue embed** — daily scan complete with portfolio value, cash, positions, and P&L
 - **Purple embed** — weekly summary every Monday with week P&L and total P&L
-- **Red embed** — crash alert if the bot errors, with the error message
+- **Red embed** — crash alert, circuit breaker or margin halt, the bot refusing to run (account mismatch), or a trailing stop that couldn't be placed
+- **Orange embed** — missed trading days, or a failed price check (no buys that run)
 
 ---
 
