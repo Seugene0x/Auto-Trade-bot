@@ -1,6 +1,6 @@
 # Trading Bot
 
-[![tests](https://github.com/seby0x/Auto-Trade-bot/actions/workflows/tests.yml/badge.svg)](https://github.com/seby0x/Auto-Trade-bot/actions/workflows/tests.yml)
+[![tests](https://github.com/Seugene0x/Auto-Trade-bot/actions/workflows/tests.yml/badge.svg)](https://github.com/Seugene0x/Auto-Trade-bot/actions/workflows/tests.yml)
 
 An automated stock trading bot built in Python using the Alpaca Markets API. The bot scans a watchlist of stocks daily, generates buy and sell signals using a combined RSI, SMA crossover, MACD, and volume strategy, protects every position with a trailing stop held at the broker, and sends real-time Discord notifications. Includes a web dashboard, a portfolio backtesting engine, and performance analytics.
 
@@ -170,7 +170,7 @@ Runtime files (git-ignored): `trades.log*`, `launchd.log`, `bot_state.json`, `po
 
 ```bash
 # Clone the repository
-git clone https://github.com/seby0x/Auto-Trade-bot.git
+git clone https://github.com/Seugene0x/Auto-Trade-bot.git
 cd Auto-Trade-bot
 
 # Create and activate virtual environment
