@@ -8,7 +8,7 @@ An automated stock trading bot built in Python using the Alpaca Markets API. The
 
 ## Features
 
-- **Automated trading** — runs every weekday at 9:35 AM via launchd (catches up automatically if the Mac was asleep), placing paper trades through Alpaca
+- **Automated trading** — runs every weekday at 10:00 AM via launchd (catches up automatically if the Mac was asleep), placing paper trades through Alpaca
 - **Combined strategy** — RSI dip-buy + SMA golden/death cross + MACD momentum + volume filter
 - **Broker-side trailing stop** — a 7% trailing stop order sits at Alpaca for every position, so it's enforced intraday even when the laptop is off
 - **No look-ahead** — signals are computed only on completed daily bars, never on today's half-formed bar
@@ -29,7 +29,7 @@ An automated stock trading bot built in Python using the Alpaca Markets API. The
 
 All rules live in `strategy.py` (`compute_signals`), which the live bot, the backtest, and the dashboard all share — so the backtest tests exactly what runs live.
 
-Signals are calculated on the **last completed daily bar** (yesterday's close) and acted on at the 9:35 AM run.
+Signals are calculated on the **last completed daily bar** (yesterday's close) and acted on at the 10:00 AM run (half an hour after the open, once spreads have narrowed).
 
 **Buy signal — either rule:**
 - **RSI dip-buy** — all four must be true:
@@ -92,6 +92,25 @@ python3 backtest.py --start 2016-01-01 --end 2020-12-31
 python3 backtest.py --universe sectors                 # no-hindsight ticker list
 python3 backtest.py --idle IVV --risk-model atr        # compare setups
 ```
+
+### Research strategies
+
+Two well-known, published allocation rules were tested with standard settings (no tuning), rebalanced monthly, for comparison with the bot (`--strategy trend|momentum`; the live bot does not trade them):
+
+- **Trend filter:** hold SPY while it closes above its 200-day average, otherwise T-bills (BIL)
+- **Asset-class momentum:** hold whichever of US stocks (SPY), international stocks (EFA), bonds (IEF) or gold (GLD) returned the most over 12 months, unless it lagged T-bills
+
+Annual return (CAGR) / worst drawdown:
+
+| Setup | 2011–15 | 2016–20 | 2021–26 | 2011–26 |
+|---|---|---|---|---|
+| Current bot, watchlist + BIL | +2.0% / -5.3% | +2.6% / -9.8% | +7.6% / -5.5% | +4.1% / -9.8% |
+| Current bot, sector ETFs + BIL | +3.1% / -4.6% | +2.0% / -8.0% | +6.6% / -5.2% | +4.1% / -8.0% |
+| Trend filter | +9.0% / -17.3% | +9.0% / -22.5% | +6.8% / -25.1% | +8.0% / -25.1% |
+| Asset-class momentum | +5.1% / -21.5% | +1.8% / -22.2% | +9.4% / -29.7% | +5.7% / -29.7% |
+| **SPY buy & hold** | +12.2% / -18.6% | +15.5% / -33.7% | +12.7% / -24.5% | +13.2% / -33.7% |
+
+Neither research strategy beat holding SPY. The trend filter earned about two-thirds of SPY's return and softened the 2020 crash (-22% vs -34%), but whipsawed in 2022 and fell as far as SPY did. Momentum was worse on both return and risk. The bot's own setup keeps the smallest drawdowns and the best risk-adjusted return (Sharpe 0.9–1.0 over 2011–26 vs SPY's 0.8), at a much lower return. None of these justified changing what the live bot trades.
 
 ---
 
@@ -258,7 +277,7 @@ python3 trader.py --status   # safety status; see Safety Rails for --halt / --re
 ### Schedule it (macOS)
 
 ```bash
-./install_schedule.sh              # runs weekdays at 9:35 AM local time
+./install_schedule.sh              # runs weekdays at 10:00 AM local time
 ./install_schedule.sh --uninstall
 ```
 
@@ -267,7 +286,7 @@ This uses launchd rather than cron: cron silently skips jobs while the Mac is as
 To make sure the Mac is awake for the run, also schedule a wake (needs your password):
 
 ```bash
-sudo pmset repeat wakeorpoweron MTWRF 09:30:00
+sudo pmset repeat wakeorpoweron MTWRF 09:55:00
 ```
 
 On Linux, use cron: `35 9 * * 1-5 /path/to/venv/bin/python3 /path/to/trading-bot/trader.py`
@@ -289,6 +308,8 @@ python3 backtest.py --start 2020-01-01 --end 2023-12-31
 python3 backtest.py --universe sectors # the 11 S&P sector ETFs instead of the watchlist
 python3 backtest.py --tickers XLV,XLF,GLD,TLT
 python3 backtest.py --idle none --risk-model fixed   # override config settings
+python3 backtest.py --strategy trend   # research: SPY above its 200-day SMA, else T-bills
+python3 backtest.py --strategy momentum  # research: best 12-month asset class, else T-bills
 ```
 
 Prints a report comparing the strategy to SPY (overall and per year), saves every trade to `backtest_trades.csv`, and writes an interactive equity/drawdown chart to `backtest.html`.
@@ -300,7 +321,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (52 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the backtester's fills and trailing stops, idle-cash funding, and every safety rail. GitHub Actions runs it on every push.
+The suite (55 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the backtester's fills and trailing stops, idle-cash funding, and every safety rail. GitHub Actions runs it on every push.
 
 ### View performance analytics
 

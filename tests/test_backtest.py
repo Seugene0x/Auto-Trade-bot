@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-from backtest import simulate
+from backtest import momentum_targets, simulate, simulate_allocation, trend_targets
 
 IDX = pd.bdate_range('2024-01-01', periods=10)
 CFG = {'max_positions': 1, 'position_groups': {}, 'backtest_slippage_pct': 0.0,
@@ -80,3 +80,44 @@ def test_never_borrows_for_a_position_bigger_than_available_cash():
     bil = frame([100] * 10)
     res = run({'AAA': aaa}, cfg=dict(CFG, idle_cash_ticker='BIL'), extra={'BIL': bil})
     assert res['open_pos'] == {}            # 100% position + 1% cash buffer doesn't fit -> skipped
+
+
+# --- Research allocations (--strategy trend / momentum) ---------------------------
+
+def price_frame(idx, closes, sma=None):
+    closes = np.asarray(closes, dtype=float)
+    df = pd.DataFrame({'Open': closes, 'Close': closes}, index=idx)
+    if sma is not None:
+        df['sma_200'] = sma
+    return df
+
+
+def test_trend_holds_spy_above_its_average_and_tbills_below():
+    idx = pd.bdate_range('2024-01-01', periods=3)
+    up   = {'SPY': price_frame(idx, [100, 100, 110], sma=105)}
+    down = {'SPY': price_frame(idx, [100, 100, 100], sma=105)}
+    assert trend_targets(up, idx[-1]) == {'SPY': 1.0}
+    assert trend_targets(down, idx[-1]) == {'BIL': 1.0}
+
+
+def test_momentum_picks_the_best_asset_only_if_it_beats_cash():
+    idx = pd.bdate_range('2023-01-02', periods=300)
+    growth = lambda r: 100 * (1 + r) ** np.arange(300)
+    data = {t: price_frame(idx, growth(r)) for t, r in
+            {'SPY': 0.0004, 'EFA': 0.0002, 'IEF': 0.0001, 'GLD': 0.0006, 'BIL': 0.00015}.items()}
+    assert momentum_targets(data, idx[-1]) == {'GLD': 1.0}
+    falling = {t: price_frame(idx, growth(-0.0003)) for t in ('SPY', 'EFA', 'IEF', 'GLD')}
+    falling['BIL'] = data['BIL']
+    assert momentum_targets(falling, idx[-1]) == {'BIL': 1.0}
+
+
+def test_allocation_trades_only_after_month_end_decisions():
+    idx = pd.bdate_range('2024-01-01', '2024-04-30')
+    data = {t: price_frame(idx, np.full(len(idx), 100.0)) for t in ('SPY', 'BIL')}
+    plan = {1: {'SPY': 1.0}, 2: {'BIL': 1.0}, 3: {'BIL': 1.0}, 4: {'BIL': 1.0}}
+    res = simulate_allocation(data, idx[0], idx[-1], CFG, lambda d, day: plan[day.month])
+    switch_days = [d for d, _ in res['switches']]
+    # Jan 1 decision -> buy SPY Jan 2; Jan 31 keeps SPY; Feb 29 says BIL -> switch Mar 1;
+    # Mar 29 keeps BIL -> no trade
+    assert switch_days == [idx[1].date(), pd.Timestamp('2024-03-01').date()]
+    assert (res['equity'] <= CFG['starting_capital'] + 1e-6).all()            # flat prices, no leverage

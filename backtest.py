@@ -2,11 +2,15 @@
 
 Day-by-day timeline (identical to the live bot):
   close of day t   -> signals computed on the completed bar t (compute_signals)
-  open of day t+1  -> the 9:35 run: sells first; then buys in ticker order (sized by
+  open of day t+1  -> the morning run (10:00 live; modelled at the day's open):
+                      sells first; then buys in ticker order (sized by
                       plan_position, group caps and available money respected),
                       funded by selling the idle-cash ETF if needed; leftover cash
                       is swept back into the idle-cash ETF. Slippage on every fill.
   during day t+1   -> Alpaca's trailing stop exits when Low <= the trailing stop level
+
+Research strategies (--strategy trend|momentum) are simple monthly-rebalanced
+allocations used for comparison only; the live bot does not trade them.
 
 Usage:
   python backtest.py                              # last 5 years, settings from config.json
@@ -14,6 +18,8 @@ Usage:
   python backtest.py --start 2016-01-01 --end 2020-12-31
   python backtest.py --universe sectors           # 11 S&P sector ETFs (no hindsight in the picks)
   python backtest.py --idle none --risk-model fixed   # compare against the old behaviour
+  python backtest.py --strategy trend             # SPY above its 200-day SMA, else T-bills
+  python backtest.py --strategy momentum          # best 12-month asset class, else T-bills
 """
 import argparse
 import math
@@ -30,6 +36,108 @@ from strategy import compute_signals, describe, get_data, signal_reasons, split_
 
 BENCHMARK   = 'SPY'
 SECTOR_ETFS = ['XLB', 'XLC', 'XLE', 'XLF', 'XLI', 'XLK', 'XLP', 'XLRE', 'XLU', 'XLV', 'XLY']
+
+# Research strategies: monthly-rebalanced, published-in-the-literature allocations
+CASH_ETF      = 'BIL'                              # Treasury bills
+MOMENTUM_SET  = ['SPY', 'EFA', 'IEF', 'GLD']       # US stocks, intl stocks, bonds, gold
+LOOKBACK_DAYS = 252                                # ~12 months
+
+
+def trend_targets(data, day):
+    """Trend filter: hold SPY while it closes above its 200-day SMA, else T-bills."""
+    spy = data['SPY'].loc[:day]
+    return {'SPY': 1.0} if spy['Close'].iloc[-1] > spy['sma_200'].iloc[-1] else {CASH_ETF: 1.0}
+
+
+def trailing_return(data, ticker, day, lookback=LOOKBACK_DAYS):
+    close = data[ticker]['Close'].loc[:day]
+    if len(close) <= lookback:
+        return None
+    return close.iloc[-1] / close.iloc[-1 - lookback] - 1
+
+
+def momentum_targets(data, day):
+    """Asset-class momentum: hold the best 12-month performer among stocks, intl
+    stocks, bonds and gold — but only if it beat T-bills; otherwise hold T-bills."""
+    returns = {t: trailing_return(data, t, day) for t in MOMENTUM_SET if t in data}
+    returns = {t: r for t, r in returns.items() if r is not None}
+    if not returns:
+        return {CASH_ETF: 1.0}
+    best = max(returns, key=returns.get)
+    cash = trailing_return(data, CASH_ETF, day) or 0.0
+    return {best: 1.0} if returns[best] > cash else {CASH_ETF: 1.0}
+
+
+STRATEGIES = {'trend': (trend_targets, ['SPY', CASH_ETF]),
+              'momentum': (momentum_targets, MOMENTUM_SET + [CASH_ETF])}
+
+
+def simulate_allocation(data, start, end, cfg, targets_fn):
+    """Monthly rebalance: decide at each month's last close, trade at the next open.
+
+    Holdings only change when the target changes, so a month that keeps the same
+    asset costs nothing. Whole shares, slippage on every fill, never borrows.
+    """
+    slip    = cfg.get('backtest_slippage_pct', 0.0)
+    capital = float(cfg['starting_capital'])
+    calendar = data[BENCHMARK].index
+    calendar = calendar[(calendar >= pd.Timestamp(start)) & (calendar <= pd.Timestamp(end))]
+
+    def px(t, day, col):
+        v = data[t][col].get(day)
+        return None if v is None or math.isnan(v) else float(v)
+
+    cash, holdings, current, pending = capital, {}, None, None
+    equity, switches = [], []
+    for i, day in enumerate(calendar):
+        # Morning: act on the decision made at the previous close
+        if pending is not None and set(pending) == current:
+            pending = None                                              # no change, no cost
+        if pending is not None:
+            opens = {t: px(t, day, 'Open') for t in set(holdings) | set(pending)}
+            if all(v is not None for v in opens.values()):              # else retry next day
+                for t, shares in holdings.items():                      # sell everything
+                    cash += shares * opens[t] * (1 - slip)
+                holdings, pv = {}, cash
+                for t, w in pending.items():                            # buy the targets
+                    shares = int(pv * w // (opens[t] * (1 + slip)))
+                    cash -= shares * opens[t] * (1 + slip)
+                    holdings[t] = shares
+                switches.append((day.date(), '+'.join(sorted(pending))))
+                current, pending = set(pending), None
+
+        value = cash + sum(s * (px(t, day, 'Close') or 0.0) for t, s in holdings.items())
+        equity.append(value)
+
+        # Evening: decide on the first day and at every month's last close
+        is_month_end = i + 1 < len(calendar) and calendar[i + 1].month != day.month
+        if i == 0 or is_month_end:
+            pending = targets_fn(data, day)
+
+    return {'equity': pd.Series(equity, index=calendar), 'switches': switches}
+
+
+def report_allocation(name, res, bench):
+    s, b = curve_stats(res['equity']), curve_stats(bench)
+    eq = res['equity']
+    print(f"\n{'=' * 66}")
+    print(f"  RESEARCH STRATEGY: {name}  |  {eq.index[0].date()} -> {eq.index[-1].date()}")
+    print(f"  {(trend_targets if name == 'trend' else momentum_targets).__doc__.splitlines()[0]}")
+    print(f"{'=' * 66}")
+    print(f"  {'':<24}{'Strategy':>14}{'SPY buy & hold':>18}")
+    print(f"  {'Total return':<24}{s['total']:>+13.1f}%{b['total']:>+17.1f}%")
+    print(f"  {'CAGR':<24}{s['cagr']:>+13.1f}%{b['cagr']:>+17.1f}%")
+    print(f"  {'Max drawdown':<24}{s['maxdd']:>13.1f}%{b['maxdd']:>17.1f}%")
+    print(f"  {'Sharpe (rf=0)':<24}{s['sharpe']:>14.2f}{b['sharpe']:>18.2f}")
+    print(f"  {'Switches':<24}{len(res['switches']):>14}")
+    print(f"\n  --- Return by calendar year ---")
+    ys, yb = yearly_returns(eq), yearly_returns(bench)
+    for year in ys.index:
+        mark = '  beat SPY' if ys[year] > yb[year] else ''
+        print(f"  {year}   strategy {ys[year]:>+7.1f}%   SPY {yb[year]:>+7.1f}%{mark}")
+    recent = ', '.join(f"{d} {t}" for d, t in res['switches'][-8:])
+    print(f"\n  Recent switches: {'... ' if len(res['switches']) > 8 else ''}{recent}")
+    print("\n  Research only — the live bot does not trade this strategy.")
 
 
 def load_universe(tickers, start, end, extra=()):
@@ -293,6 +401,9 @@ def main():
     parser.add_argument('--tickers', help='comma-separated tickers (overrides --universe)')
     parser.add_argument('--idle', help="idle-cash ETF, or 'none' (default: config idle_cash_ticker)")
     parser.add_argument('--risk-model', choices=['atr', 'fixed'], help='default: config risk_model')
+    parser.add_argument('--strategy', choices=['signals', 'trend', 'momentum'], default='signals',
+                        help="'signals' = the live bot's rules (default); 'trend' / 'momentum' = "
+                             "research allocations for comparison")
     parser.add_argument('--no-chart', action='store_true', help='skip the HTML chart')
     args = parser.parse_args()
 
@@ -309,6 +420,17 @@ def main():
 
     end   = args.end
     start = args.start or end - timedelta(days=round(args.years * 365.25))
+
+    if args.strategy != 'signals':
+        targets_fn, universe = STRATEGIES[args.strategy]
+        print(f"Downloading {len(universe)} tickers...")
+        data  = load_universe(universe, start, end)
+        res   = simulate_allocation(data, start, end, cfg, targets_fn)
+        bench = benchmark_curve(data, res['equity'])
+        report_allocation(args.strategy, res, bench)
+        if not args.no_chart:
+            save_chart(res['equity'], bench, os.path.join(BASE_DIR, 'backtest.html'))
+        return
 
     print(f"Downloading {len(tickers)} tickers...")
     data = load_universe(tickers, start, end, extra=[cfg.get('idle_cash_ticker')])
