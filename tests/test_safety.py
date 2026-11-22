@@ -43,7 +43,7 @@ def test_missed_trading_days():
     (datetime(2026, 11, 20, 10, 0), date(2026, 11, 19)),   # Friday morning -> Thursday
     (datetime(2026, 11, 20, 16, 30), date(2026, 11, 20)),  # Friday after the close
     (datetime(2026, 11, 21, 12, 0), date(2026, 11, 20)),   # Saturday
-    (datetime(2026, 11, 23, 9, 35), date(2026, 11, 20)),   # Monday at the bot's run time
+    (datetime(2026, 11, 23, 10, 0), date(2026, 11, 20)),   # Monday at the bot's run time
 ])
 def test_last_completed_session(now, expected):
     assert safety.last_completed_session(FakeClient(), now.replace(tzinfo=MARKET_TZ)) == expected
