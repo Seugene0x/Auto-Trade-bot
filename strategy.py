@@ -1,4 +1,5 @@
-from datetime import datetime, time
+import logging
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -36,10 +37,56 @@ def get_data(ticker, period='2y', interval='1d', start=None, end=None):
     return df
 
 
+def get_alpaca_data(ticker, client, days=730, now=None):
+    """Daily bars from Alpaca, in the same shape as get_data(). Used by the live bot.
+
+    Uses the consolidated SIP feed, not IEX: IEX is one exchange carrying ~2-3% of
+    volume, which would break the volume filter. The free plan only serves SIP
+    data older than 15 minutes, hence the 20-minute cutoff. Today's partial bar,
+    if returned, is left for split_incomplete_bar() to drop.
+    """
+    from alpaca.data.enums import Adjustment, DataFeed
+    from alpaca.data.requests import StockBarsRequest
+    from alpaca.data.timeframe import TimeFrame
+
+    end  = (now or datetime.now(timezone.utc)) - timedelta(minutes=20)
+    bars = client.get_stock_bars(StockBarsRequest(
+        symbol_or_symbols=ticker, timeframe=TimeFrame.Day, start=end - timedelta(days=days),
+        end=end, adjustment=Adjustment.ALL, feed=DataFeed.SIP)).df
+    if bars.empty:
+        raise ValueError(f'No Alpaca bars returned for {ticker}')
+    if isinstance(bars.index, pd.MultiIndex):
+        bars = bars.xs(ticker, level='symbol')
+    df = bars.rename(columns=str.capitalize)[['Open', 'High', 'Low', 'Close', 'Volume']]
+    # Bars are stamped at midnight New York time; keep just the session date
+    df.index = pd.DatetimeIndex(df.index).tz_convert(MARKET_TZ).tz_localize(None).normalize()
+    return df.dropna()
+
+
+def next_earnings_date(ticker, today=None):
+    """Next scheduled earnings date from Yahoo, or None.
+
+    None means no date on file: funds have no earnings, and Yahoo sometimes has
+    no date yet. Yahoo keeps showing a report for a few days after it happens,
+    so dates before today are ignored.
+    """
+    today  = today or datetime.now(MARKET_TZ).date()
+    yf_log = logging.getLogger('yfinance')
+    level  = yf_log.level
+    yf_log.setLevel(logging.CRITICAL)   # Yahoo logs a 404 for every fund; that's expected
+    try:
+        calendar = yf.Ticker(ticker).calendar or {}
+    finally:
+        yf_log.setLevel(level)
+    dates = [pd.Timestamp(d).date() for d in calendar.get('Earnings Date') or []]
+    upcoming = [d for d in dates if d >= today]
+    return min(upcoming) if upcoming else None
+
+
 def split_incomplete_bar(df, now=None):
     """Separate today's still-forming daily bar from the completed history.
 
-    During market hours yfinance's last daily row is *today*, holding only the
+    During market hours the last daily row can be *today*, holding only the
     volume traded so far and the current price as 'Close'. Signals must be
     computed on completed bars only. Returns (completed_df, latest_price).
     """

@@ -2,14 +2,18 @@
 import argparse
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace as NS
 
+import pandas as pd
 import pytest
+import requests
 from alpaca.trading.enums import OrderSide, OrderStatus, OrderType
 
 import common
 import safety
 import trader
 from conftest import ATRS, PRICES, TECH, FakeClient, order
+from strategy import MARKET_TZ
 
 
 def msft_stop():
@@ -116,7 +120,7 @@ def test_drawdown_trips_circuit_breaker_and_resume_resets_peak(env):
 
 def test_price_mismatch_skips_only_that_ticker(env):
     env.history([(str(env.last_session()), 100_000)])
-    env.alpaca['V'] = PRICES['V'] * 1.10
+    env.reference['V'] = PRICES['V'] * 1.10
     c = env.run(FakeClient(cash=100_000), buy={'V', 'SPY'})
     assert c.new_buys() == ['SPY']
 
@@ -124,10 +128,79 @@ def test_price_mismatch_skips_only_that_ticker(env):
 def test_price_check_failure_means_no_buys(env, monkeypatch):
     env.history([(str(env.last_session()), 100_000)])
     def down(symbols):
-        raise ConnectionError('data API down')
-    monkeypatch.setattr(trader, 'alpaca_prices', down)
+        raise ConnectionError('yfinance down')
+    monkeypatch.setattr(trader, 'reference_prices', down)
     c = env.run(FakeClient(cash=100_000), buy={'V'})
     assert c.new_buys() == [] and 'Price check failed — no buys this run' in env.alerts
+
+
+def test_reference_prices_keep_what_they_can_get(monkeypatch):
+    def fake_get_data(symbol, period):
+        if symbol == 'V':
+            raise ValueError('No price data returned for V')
+        return pd.DataFrame({'Close': [PRICES[symbol] - 1, PRICES[symbol]]})
+    monkeypatch.setattr(trader, 'get_data', fake_get_data)
+    assert trader.reference_prices({'SPY', 'V'}) == {'SPY': PRICES['SPY']}   # V: no buy, others fine
+    with pytest.raises(ConnectionError):
+        trader.reference_prices({'V'})                                        # nothing at all: no buys
+
+
+# --- Earnings filter --------------------------------------------------------------
+
+def test_no_new_position_right_before_earnings(env):
+    env.history([(str(env.last_session()), 100_000)])
+    today = datetime.now(MARKET_TZ).date()
+    env.earnings['V']    = today + timedelta(days=2)    # inside the blackout
+    env.earnings['MSFT'] = today + timedelta(days=30)   # far away
+    c = env.run(FakeClient(cash=100_000), buy={'V', 'MSFT', 'SPY'})   # SPY: a fund, no date
+    assert sorted(c.new_buys()) == ['MSFT', 'SPY']
+
+
+def test_earnings_lookup_failure_does_not_block_buys(env, monkeypatch):
+    env.history([(str(env.last_session()), 100_000)])
+    def broken(ticker, today):
+        raise ConnectionError('Yahoo down')
+    monkeypatch.setattr(trader, 'next_earnings_date', broken)
+    c = env.run(FakeClient(cash=100_000), buy={'V'})
+    assert c.new_buys() == ['V']
+
+
+def test_earnings_filter_can_be_turned_off(env, monkeypatch):
+    env.history([(str(env.last_session()), 100_000)])
+    monkeypatch.setattr(trader, 'EARNINGS_BLACKOUT', 0)
+    env.earnings['V'] = datetime.now(MARKET_TZ).date()
+    c = env.run(FakeClient(cash=100_000), buy={'V'})
+    assert c.new_buys() == ['V']
+
+
+# --- Heartbeat (dead man's switch) ------------------------------------------------
+
+def test_heartbeat_pings_start_success_and_fail(monkeypatch):
+    calls = []
+    def post(url, data, timeout):
+        calls.append((url, data))
+        return NS(raise_for_status=lambda: None)
+    monkeypatch.setattr(trader.requests, 'post', post)
+    monkeypatch.setattr(trader, 'DRY_RUN', False)
+    monkeypatch.setenv('HEALTHCHECK_URL', 'https://hc-ping.com/abc/')
+    trader.heartbeat('start')
+    trader.heartbeat('success')
+    trader.heartbeat('fail', 'Bot crashed — KeyError')
+    assert calls == [('https://hc-ping.com/abc/start', b''), ('https://hc-ping.com/abc', b''),
+                     ('https://hc-ping.com/abc/fail', 'Bot crashed — KeyError'.encode())]
+
+
+def test_heartbeat_is_silent_without_url_in_dry_runs_and_on_network_errors(monkeypatch):
+    def post(url, data, timeout):
+        raise requests.ConnectionError('offline')
+    monkeypatch.setattr(trader.requests, 'post', post)
+    monkeypatch.delenv('HEALTHCHECK_URL', raising=False)
+    trader.heartbeat('success')                        # no URL: nothing sent
+    monkeypatch.setenv('HEALTHCHECK_URL', 'https://hc-ping.com/abc')
+    monkeypatch.setattr(trader, 'DRY_RUN', True)
+    trader.heartbeat('success')                        # dry run: nothing sent
+    monkeypatch.setattr(trader, 'DRY_RUN', False)
+    trader.heartbeat('success')                        # network error: logged, never raised
 
 
 def test_stale_data_is_not_traded_but_stays_protected(env):

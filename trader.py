@@ -7,8 +7,10 @@ import math
 import os
 import sys
 import time
+import traceback
 from datetime import datetime, timedelta, timezone
 
+import numpy as np
 import requests
 from alpaca.common.exceptions import APIError
 from alpaca.trading.enums import OrderSide, OrderStatus, OrderType, QueryOrderStatus, TimeInForce
@@ -17,8 +19,8 @@ from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest, Traili
 import safety
 from common import (BASE_DIR, CONFIG, blocking_group, describe_stop, get_client, get_data_client,
                     open_trailing_stops, plan_position, stop_level, trading_mode)
-from strategy import (MARKET_TZ, compute_signals, describe, get_data, signal_reasons,
-                      split_incomplete_bar, strategy_params)
+from strategy import (MARKET_TZ, compute_signals, describe, get_alpaca_data, get_data,
+                      next_earnings_date, signal_reasons, split_incomplete_bar, strategy_params)
 
 TICKERS          = CONFIG['tickers']
 MAX_POSITIONS    = CONFIG['max_positions']
@@ -30,6 +32,7 @@ IDLE_BUFFER      = CONFIG.get('idle_cash_buffer_pct', 1.0) / 100
 MAX_NEW_PER_RUN  = safety.SAFETY.get('max_new_positions_per_run', MAX_POSITIONS)
 MAX_ORDER_PCT    = safety.SAFETY.get('max_order_pct', 100)
 MAX_PRICE_DEV    = safety.SAFETY.get('max_price_deviation_pct', 5)
+EARNINGS_BLACKOUT = CONFIG.get('earnings_blackout_days', 0)   # 0 = filter off
 
 if IDLE in TICKERS:
     raise ValueError(f"idle_cash_ticker {IDLE} is also in tickers — use a different fund "
@@ -104,6 +107,25 @@ def notify(title, fields, color=0x3fb950):
         requests.post(webhook_url, json=embed, timeout=5).raise_for_status()
     except requests.RequestException as e:
         log.warning(f"Discord notification '{title}' failed: {e}")
+
+
+def heartbeat(status='success', message=''):
+    """Ping a dead man's switch (HEALTHCHECK_URL, e.g. healthchecks.io).
+
+    The service expects a ping every weekday morning and alerts you when one
+    doesn't arrive. That's the only way to hear about a run that never happened
+    (Mac asleep or off, schedule broken), since the bot can't report its own absence.
+    status: 'start' when a run begins, 'success' when it finishes, 'fail' on errors.
+    """
+    url = os.getenv('HEALTHCHECK_URL')
+    if DRY_RUN or not url:
+        return
+    suffix = {'start': '/start', 'success': '', 'fail': '/fail'}[status]
+    try:
+        requests.post(url.rstrip('/') + suffix, data=message[-10_000:].encode(),
+                      timeout=10).raise_for_status()
+    except requests.RequestException as e:
+        log.warning(f"Heartbeat ping ({status}) failed: {e}")
 
 
 # --- Orders ---
@@ -198,13 +220,13 @@ def report_filled_stops(client, state):
 
 # --- Signals ---
 def get_signal(ticker):
-    raw = get_data(ticker, period='2y')
-    completed, live_price = split_incomplete_bar(raw)   # never trade off a half-formed bar
+    bars = get_alpaca_data(ticker, get_data_client())
+    completed, _ = split_incomplete_bar(bars)   # never trade off a half-formed bar
     df  = compute_signals(completed, **PARAMS)
     row = df.iloc[-1]
     return {
         'bar_date':   df.index[-1].date(),
-        'price':      live_price,
+        'price':      live_prices([ticker])[ticker],
         'atr':        float(row['atr']),
         'rsi':        float(row['rsi']),
         'rsi_signal': row['rsi_signal'],
@@ -311,8 +333,9 @@ def buy_position(client, ticker, plan, sig, portfolio_value):
     return bought * px
 
 
-# --- Independent price check: yfinance prices must agree with Alpaca's own feed ---
-def alpaca_prices(symbols):
+# --- Prices: Alpaca's real-time feed, double-checked against yfinance before buying ---
+def live_prices(symbols):
+    """Latest trade on IEX: real-time on the free plan (SIP prices are 15 minutes old)."""
     from alpaca.data.enums import DataFeed
     from alpaca.data.requests import StockLatestTradeRequest
     trades = get_data_client().get_stock_latest_trade(
@@ -320,12 +343,43 @@ def alpaca_prices(symbols):
     return {s: float(t.price) for s, t in trades.items()}
 
 
+def reference_prices(symbols):
+    """Independent second source. A bad Alpaca print shouldn't size a position."""
+    prices = {}
+    for s in sorted(symbols):
+        try:
+            prices[s] = float(get_data(s, period='5d')['Close'].iloc[-1])
+        except Exception as e:
+            log.warning(f"{s}: no yfinance reference price ({e})")
+    if symbols and not prices:
+        raise ConnectionError('yfinance returned no prices')
+    return prices
+
+
+def earnings_conflict(ticker, today):
+    """Why `ticker` shouldn't be bought before earnings, or None if it's fine.
+
+    A gap on an earnings report jumps straight past a trailing stop, and a new
+    position has no profit cushion to absorb it.
+    """
+    if not EARNINGS_BLACKOUT:
+        return None
+    try:
+        report = next_earnings_date(ticker, today)
+    except Exception as e:
+        log.warning(f"{ticker}: could not check the earnings date ({e}) — not blocking the buy")
+        return None
+    if report is None:
+        return None
+    days = int(np.busday_count(today, report))
+    if days <= EARNINGS_BLACKOUT:
+        return f"it reports earnings on {report:%b %d} ({days} trading days away)"
+    return None
+
+
 # --- Idle cash: park spare cash in a fund instead of leaving it at 0% ---
-def idle_price(positions):
-    if IDLE in positions:
-        return float(positions[IDLE].current_price)
-    _, price = split_incomplete_bar(get_data(IDLE, period='1mo'))
-    return price
+def idle_price():
+    return live_prices([IDLE])[IDLE]
 
 
 def trade_idle(client, side, qty, price, why):
@@ -491,7 +545,7 @@ def run():
             cash += sell_position(client, ticker, positions, stops_by_symbol, sig)
             held.discard(ticker)
 
-    # Buys happen only when not halted, and only on prices Alpaca's own feed confirms
+    # Buys happen only when not halted, and only on prices a second source confirms
     candidates = [t for t, s in signals.items() if s['buy'] and t not in held]
     checked = {}
     if halted:
@@ -500,16 +554,16 @@ def run():
         candidates, checked = [], None
     elif candidates or IDLE:
         try:
-            checked = alpaca_prices(set(candidates) | ({IDLE} if IDLE else set()))
+            checked = reference_prices(set(candidates) | ({IDLE} if IDLE else set()))
         except Exception as e:
-            log.error(f"Could not get Alpaca prices to verify yfinance ({e}) — no buys this run")
+            log.error(f"Could not get yfinance prices to verify Alpaca's ({e}) — no buys this run")
             notify('Price check failed — no buys this run', {'Error': str(e)[:200]}, color=0xd29922)
             candidates, checked = [], None
 
     idle_px = None
     if IDLE and checked is not None:
         try:
-            idle_px = idle_price(all_positions)
+            idle_px = idle_price()
             ref = checked.get(IDLE)
             if ref is None or safety.price_deviation_pct(idle_px, ref) > MAX_PRICE_DEV:
                 log.error(f"{IDLE}: price ${idle_px:.2f} doesn't match Alpaca's ({ref}) "
@@ -536,9 +590,14 @@ def run():
             log.info(f"BUY signal on {ticker} but {MAX_NEW_PER_RUN} new positions are already "
                      f"planned this run (max_new_positions_per_run) — skipping")
             continue
+        earnings = earnings_conflict(ticker, now_et.date())
+        if earnings:
+            log.info(f"BUY signal on {ticker} but {earnings} — skipping "
+                     f"(earnings_blackout_days = {EARNINGS_BLACKOUT})")
+            continue
         ref = checked.get(ticker)
         if ref is None or safety.price_deviation_pct(sig['price'], ref) > MAX_PRICE_DEV:
-            log.error(f"{ticker}: yfinance price ${sig['price']:.2f} vs Alpaca "
+            log.error(f"{ticker}: Alpaca price ${sig['price']:.2f} vs yfinance "
                       f"{f'${ref:.2f}' if ref else 'n/a'} — more than {MAX_PRICE_DEV}% apart, skipping buy")
             continue
         plan = plan_position(CONFIG, portfolio_value, sig['price'], sig['atr'])
@@ -667,12 +726,15 @@ if __name__ == '__main__':
     setup_logging()
     try:
         with safety.run_lock():
+            heartbeat('start')
             run()
+        heartbeat('success')
     except safety.RunInProgress as e:
-        log.warning(f"Not running: {e}")
+        log.warning(f"Not running: {e}")   # the run already in progress sends the heartbeat
     except safety.SafetyError as e:
         log.error(f"SAFETY: {e}")
         notify('Bot refused to run', {'Reason': str(e)[:200]}, color=0xf85149)
+        heartbeat('fail', f"Bot refused to run: {e}")
         sys.exit(1)
     except Exception as e:
         log.exception("Bot crashed")
@@ -681,4 +743,5 @@ if __name__ == '__main__':
             'Time':   datetime.now().strftime('%I:%M %p'),
             'Action': 'Check trades.log for details'
         }, color=0xf85149)
+        heartbeat('fail', traceback.format_exc())
         raise

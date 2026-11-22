@@ -12,6 +12,8 @@ An automated stock trading bot built in Python using the Alpaca Markets API. The
 - **Combined strategy** — RSI dip-buy + SMA golden/death cross + MACD momentum + volume filter
 - **Broker-side trailing stop** — a 7% trailing stop order sits at Alpaca for every position, so it's enforced intraday even when the laptop is off
 - **No look-ahead** — signals are computed only on completed daily bars, never on today's half-formed bar
+- **Broker-grade data** — live signals use Alpaca's consolidated (SIP) daily bars and real-time prices, cross-checked against Yahoo Finance before every buy
+- **Earnings filter** — no new positions in the days before a company reports earnings
 - **Concentration limit** — caps how many overlapping tech positions can be open at once
 - **Idle cash put to work** — money not in a trade is parked in a Treasury-bill ETF (BIL) and sold automatically to fund new buys
 - **Optional volatility-based risk** — ATR-sized stops and positions (`risk_model: "atr"`)
@@ -19,7 +21,7 @@ An automated stock trading bot built in Python using the Alpaca Markets API. The
 - **Portfolio backtest** — simulates the exact live rules across the whole watchlist, benchmarked against SPY
 - **Performance analytics** — win rate, profit factor, max drawdown, cumulative P&L chart
 - **Discord notifications** — buys, sells, trailing-stop exits, daily scans, weekly summaries, and crashes
-- **Safety rails** — paper/live account lock, halt switch, loss circuit breaker, price and stale-data checks, order caps, missed-run alerts
+- **Safety rails** — paper/live account lock, halt switch, loss circuit breaker, price and stale-data checks, order caps, missed-run alerts, and a dead man's switch that alerts you when a run never happens
 - **Dry-run mode** — see what the bot would do without placing orders
 - **Config-driven** — all parameters controlled from `config.json`
 
@@ -30,6 +32,8 @@ An automated stock trading bot built in Python using the Alpaca Markets API. The
 All rules live in `strategy.py` (`compute_signals`), which the live bot, the backtest, and the dashboard all share — so the backtest tests exactly what runs live.
 
 Signals are calculated on the **last completed daily bar** (yesterday's close) and acted on at the 10:00 AM run (half an hour after the open, once spreads have narrowed).
+
+**Data:** the live bot reads split- and dividend-adjusted daily bars from Alpaca's consolidated SIP feed (free plan) and prices orders off Alpaca's real-time IEX quotes. SIP rather than IEX for the bars because IEX is a single exchange carrying ~2–3% of volume, which would break the volume filter. Before any buy, the price must agree with Yahoo Finance within 5%. The backtester uses Yahoo Finance history, since Alpaca's SIP data only goes back to 2016.
 
 **Buy signal — either rule:**
 - **RSI dip-buy** — all four must be true:
@@ -44,6 +48,8 @@ Signals are calculated on the **last completed daily bar** (yesterday's close) a
 - Death cross — SMA 50 crossed below SMA 200 within the last 3 days (and is still below)
 
 The 3-day window (`signal_lookback_days`) means a single missed run doesn't lose a one-day crossover event. A buy is never placed while a sell signal is active.
+
+**Earnings filter:** a buy signal is skipped if the company reports earnings within the next 5 trading days (`earnings_blackout_days`; `0` turns it off). An earnings gap jumps straight past a trailing stop, and a brand-new position has no profit cushion to absorb it. Dates come from Yahoo Finance. Funds have no earnings and are never blocked, and if the date can't be fetched the buy goes ahead with a warning in the log. This is the one live rule the backtest doesn't model: Yahoo's historical earnings dates need an extra scraping dependency, and only 6 of the 11 watchlist tickers are individual stocks.
 
 **Trailing stop-loss:**
 - Placed at Alpaca as a `trailing_stop` order (7% trail) immediately after every buy fill
@@ -135,11 +141,12 @@ All in `safety.py`, configured under `"safety"` in `config.json`. "Halted" alway
 | Halt switch | `python3 trader.py --halt "reason"` stops new buys until `--resume` | — |
 | Daily loss breaker | Auto-halts if the portfolio fell more than this since the last run | `max_daily_loss_pct` (3) |
 | Drawdown breaker | Auto-halts if the portfolio is this far below its peak (peak resets on `--resume`) | `max_drawdown_pct` (15) |
-| Price cross-check | Skips a buy if the yfinance price differs from Alpaca's own feed | `max_price_deviation_pct` (5) |
+| Price cross-check | Skips a buy if Alpaca's price differs from Yahoo Finance's; no buys at all if Yahoo can't be reached | `max_price_deviation_pct` (5) |
 | Stale-data check | Skips a ticker if its latest bar isn't from the last completed trading session | — |
 | Order caps | Limits new positions per run, and rejects any single order above a share of the portfolio | `max_new_positions_per_run` (4), `max_order_pct` (20) |
 | Margin check | Halts if account cash ever goes negative (the bot is designed never to borrow) | — |
-| Missed-run alert | Discord alert listing trading days the bot didn't run | — |
+| Missed-run alert | Discord alert listing trading days the bot didn't run (sent on the next run) | — |
+| Dead man's switch | Pings a monitor such as [healthchecks.io](https://healthchecks.io) at the start and end of every run, which alerts you if a run never happens, hangs, or crashes. The bot can't report its own absence | `HEALTHCHECK_URL` in `.env` |
 | Run lock | Only one `trader.py` can trade at a time (e.g. scheduled run + dashboard button) | — |
 
 ```bash
@@ -208,6 +215,7 @@ Create a `.env` file in the root folder:
 ALPACA_API_KEY=your_api_key_here
 ALPACA_SECRET_KEY=your_secret_key_here
 DISCORD_WEBHOOK_URL=your_webhook_url_here  # optional
+HEALTHCHECK_URL=https://hc-ping.com/your-check-id  # optional, see "Get alerted if a run never happens"
 
 # Only for live trading — see Safety Rails before using
 # ALPACA_LIVE_API_KEY=...
@@ -233,6 +241,7 @@ Edit `config.json` to customize the strategy:
   "rsi_oversold": 35,
   "rsi_overbought": 70,
   "signal_lookback_days": 3,
+  "earnings_blackout_days": 5,
   "starting_capital": 100000,
 
   "risk_model": "fixed",
@@ -289,7 +298,17 @@ To make sure the Mac is awake for the run, also schedule a wake (needs your pass
 sudo pmset repeat wakeorpoweron MTWRF 09:55:00
 ```
 
-On Linux, use cron: `35 9 * * 1-5 /path/to/venv/bin/python3 /path/to/trading-bot/trader.py`
+On Linux, use cron: `0 10 * * 1-5 /path/to/venv/bin/python3 /path/to/trading-bot/trader.py`
+
+### Get alerted if a run never happens
+
+The missed-run alert only fires when the bot next runs, so a Mac that's off for a week means a week of silence. A free [healthchecks.io](https://healthchecks.io) check closes that gap:
+
+1. Create a check with schedule **Cron** `0 10 * * 1-5`, your Mac's time zone, and a **30-minute** grace time
+2. Under Integrations, choose where alerts go (email by default; Discord is supported)
+3. Copy the check's ping URL into `.env` as `HEALTHCHECK_URL`
+
+Every run pings at the start and finish (holidays count, since the bot still runs and finds the market closed). A crash or refused run pings `/fail` with the error attached. Dry runs never ping.
 
 ### Launch the dashboard
 
@@ -321,7 +340,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (55 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the backtester's fills and trailing stops, idle-cash funding, and every safety rail. GitHub Actions runs it on every push.
+The suite (69 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the shape of Alpaca's data and the feed it's requested from, the earnings filter, the heartbeat, the backtester's fills and trailing stops, idle-cash funding, and every safety rail. GitHub Actions runs it on every push.
 
 ### View performance analytics
 
@@ -368,8 +387,8 @@ This project is for educational purposes only. It is not financial advice. Paper
 
 ## Built With
 
-- [Alpaca Markets API](https://alpaca.markets) — brokerage and order execution
-- [yfinance](https://github.com/ranaroussi/yfinance) — historical market data
+- [Alpaca Markets API](https://alpaca.markets) — brokerage, order execution, and live market data
+- [yfinance](https://github.com/ranaroussi/yfinance) — backtest history, the price cross-check, and earnings dates
 - [ta](https://github.com/bukosabino/ta) — technical analysis indicators
 - [Plotly](https://plotly.com/python/) — interactive charts
 - [Flask](https://flask.palletsprojects.com/) — web dashboard

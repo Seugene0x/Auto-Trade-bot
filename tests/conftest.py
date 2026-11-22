@@ -137,8 +137,10 @@ class FakeClient:
 
 
 class Env:
-    def __init__(self, tmp_path, alerts, alpaca):
-        self.tmp_path, self.alerts, self.alpaca = tmp_path, alerts, alpaca
+    def __init__(self, tmp_path, alerts, reference, earnings):
+        self.tmp_path, self.alerts = tmp_path, alerts
+        self.reference = reference   # yfinance cross-check prices, by symbol
+        self.earnings  = earnings    # next earnings date, by symbol (missing = none on file)
 
     @staticmethod
     def last_session():
@@ -183,6 +185,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(trader, 'MAX_NEW_PER_RUN', 4)
     monkeypatch.setattr(trader, 'MAX_ORDER_PCT', 20)
     monkeypatch.setattr(trader, 'MAX_PRICE_DEV', 5)
+    monkeypatch.setattr(trader, 'EARNINGS_BLACKOUT', 5)
     monkeypatch.setattr(trader, 'IDLE', 'BIL')
     monkeypatch.setattr(trader, 'IDLE_BUFFER', 0.01)
     monkeypatch.setattr(trader, 'DRY_RUN', False)
@@ -192,12 +195,15 @@ def env(tmp_path, monkeypatch):
                        'max_position_pct': 15, 'trading_mode': 'paper'}.items():
         monkeypatch.setitem(trader.CONFIG, key, value)
 
-    # No network: fake notifications, Alpaca prices and idle-fund price
-    alerts, alpaca = [], dict(PRICES)
+    # No network: fake notifications, prices, earnings dates and heartbeat
+    alerts, reference, earnings = [], dict(PRICES), {}
     monkeypatch.setattr(trader, 'notify', lambda title, fields, color=0: alerts.append(title))
-    monkeypatch.setattr(trader, 'alpaca_prices', lambda symbols: {s: alpaca[s] for s in symbols})
-    monkeypatch.setattr(trader, 'idle_price', lambda positions: PRICES['BIL'])
+    monkeypatch.setattr(trader, 'live_prices', lambda symbols: {s: PRICES[s] for s in symbols})
+    monkeypatch.setattr(trader, 'reference_prices', lambda symbols: {s: reference[s] for s in symbols})
+    monkeypatch.setattr(trader, 'next_earnings_date', lambda ticker, today: earnings.get(ticker))
+    monkeypatch.setattr(trader, 'idle_price', lambda: PRICES['BIL'])
     monkeypatch.setattr(trader, 'get_client', trader.get_client)
     monkeypatch.setattr(trader, 'get_signal', trader.get_signal)
     monkeypatch.delenv('DISCORD_WEBHOOK_URL', raising=False)
-    return Env(tmp_path, alerts, alpaca)
+    monkeypatch.delenv('HEALTHCHECK_URL', raising=False)
+    return Env(tmp_path, alerts, reference, earnings)
