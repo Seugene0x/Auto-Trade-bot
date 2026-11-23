@@ -2,7 +2,14 @@
 
 [![tests](https://github.com/Seugene0x/Auto-Trade-bot/actions/workflows/tests.yml/badge.svg)](https://github.com/Seugene0x/Auto-Trade-bot/actions/workflows/tests.yml)
 
-An automated stock trading bot built in Python using the Alpaca Markets API. The bot scans a watchlist of stocks daily, generates buy and sell signals using a combined RSI, SMA crossover, MACD, and volume strategy, protects every position with a trailing stop held at the broker, and sends real-time Discord notifications. Includes a web dashboard, a portfolio backtesting engine, and performance analytics.
+An automated stock trading bot built in Python using the Alpaca Markets API. The bot scans a watchlist of stocks daily, generates buy and sell signals using a combined RSI, SMA crossover, MACD, and volume strategy, protects every position with a trailing stop held at the broker, and sends real-time Discord notifications. Includes a web dashboard, a portfolio backtesting engine, and performance analytics, and runs on a laptop or on an always-on server with Docker.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
+    <img src="docs/dashboard-light.png" width="900" alt="The dashboard: portfolio value, return against SPY, drawdown against its auto-halt limit, where the money is, and the safety and schedule checks">
+  </picture>
+</p>
 
 ---
 
@@ -23,6 +30,7 @@ An automated stock trading bot built in Python using the Alpaca Markets API. The
 - **Discord notifications** — buys, sells, trailing-stop exits, daily scans, weekly summaries, and crashes
 - **Safety rails** — paper/live account lock, halt switch, loss circuit breaker, price and stale-data checks, order caps, missed-run alerts, and a dead man's switch that alerts you when a run never happens
 - **Dry-run mode** — see what the bot would do without placing orders
+- **Runs on a server** — Docker image and compose file with a built-in weekday scheduler, so the bot doesn't depend on a laptop being awake
 - **Config-driven** — all parameters controlled from `config.json`
 
 ---
@@ -173,6 +181,10 @@ trading-bot/
 ├── analytics.py           # Performance report and analytics charts
 ├── config.json            # All configurable parameters
 ├── install_schedule.sh    # Installs/uninstalls the launchd schedule (macOS)
+├── scheduler.py           # Weekday scheduler for servers (runs in Docker)
+├── Dockerfile             # One image for the scheduler and the dashboard
+├── docker-compose.yml     # Server deployment: scheduler + dashboard + data volume
+├── docs/                  # README screenshots
 ├── test_connection.py     # Verify Alpaca API and yfinance connection
 ├── tests/                 # pytest suite — fake Alpaca client, synthetic prices, no API keys needed
 ├── requirements.txt       # Pinned runtime dependencies (requirements-dev.txt adds pytest)
@@ -181,7 +193,7 @@ trading-bot/
 └── .gitignore
 ```
 
-Runtime files (git-ignored): `trades.log*`, `launchd.log`, `bot_state.json`, `portfolio_history.csv`, `backtest_trades.csv`, `*.html`, `HALT`, `.trader.lock`.
+Runtime files (git-ignored) are written to `DATA_DIR`, which is the project folder unless the environment sets it (Docker uses a volume): `trades.log*`, `bot_state.json`, `portfolio_history.csv`, `HALT`, `.trader.lock`, `schedule.json`. Backtest and analytics output (`backtest_trades.csv`, `*.html`) and `launchd.log` stay in the project folder.
 
 ---
 
@@ -299,13 +311,55 @@ To make sure the Mac is awake for the run, also schedule a wake (needs your pass
 sudo pmset repeat wakeorpoweron MTWRF 09:55:00
 ```
 
-On Linux, use cron: `0 10 * * 1-5 /path/to/venv/bin/python3 /path/to/trading-bot/trader.py`
+On Linux, use cron (`0 10 * * 1-5 /path/to/venv/bin/python3 /path/to/trading-bot/trader.py`), or better, the Docker setup below.
+
+### Run it on a server (Docker)
+
+A laptop that sleeps, travels or runs out of processes will eventually miss a run. Any always-on Linux server with Docker works; the smallest plan at most cloud providers (1 GB RAM, around $5 a month) is plenty.
+
+1. On the server, install Docker and clone the repo:
+   ```bash
+   git clone https://github.com/Seugene0x/Auto-Trade-bot.git && cd Auto-Trade-bot
+   ```
+2. Copy your `.env` over from your laptop:
+   ```bash
+   scp .env user@your-server:Auto-Trade-bot/.env
+   ```
+3. Start it:
+   ```bash
+   docker compose up -d --build
+   ```
+   `scheduler` runs the bot every weekday at `schedule_time` in `config.json` (10:00 New York time, whatever the server's own time zone), and runs straight away if the server was down at run time during market hours. `dashboard` serves the dashboard on the server's own localhost.
+4. **Turn off the laptop schedule** so the account isn't traded twice. On the Mac: `./install_schedule.sh --uninstall`
+5. Optional: bring your history along, so the dashboard's chart and the drawdown limit keep their past:
+   ```bash
+   docker compose cp portfolio_history.csv scheduler:/data/
+   docker compose cp bot_state.json scheduler:/data/
+   docker compose exec -u root scheduler chown -R bot:bot /data
+   ```
+
+The dashboard is never exposed to the internet. Open it from your laptop through an SSH tunnel:
+
+```bash
+ssh -N -L 5001:localhost:5001 user@your-server    # then open http://localhost:5001
+```
+
+Day to day:
+
+```bash
+docker compose logs -f scheduler                          # watch the runs
+docker compose exec scheduler python trader.py --status   # safety status
+docker compose exec scheduler python trader.py --halt "reason"
+git pull && docker compose up -d --build                  # update to the latest code
+```
+
+API keys stay in `.env` on the server and reach the containers at runtime; `.dockerignore` keeps them out of the image. Portfolio history, state, logs and the HALT file live in the `botdata` volume, so rebuilds keep them. CI builds the image and imports every entry point on each push.
 
 ### Get alerted if a run never happens
 
 The missed-run alert only fires when the bot next runs, so a Mac that's off for a week means a week of silence. A free [healthchecks.io](https://healthchecks.io) check closes that gap:
 
-1. Create a check with schedule **Cron** `0 10 * * 1-5`, your Mac's time zone, and a **30-minute** grace time
+1. Create a check with schedule **Cron** `0 10 * * 1-5`, the time zone the bot runs in (your Mac's, or `America/New_York` with Docker), and a **30-minute** grace time
 2. Under Integrations, choose where alerts go (email by default; Discord is supported)
 3. Copy the check's ping URL into `.env` as `HEALTHCHECK_URL`
 
@@ -341,7 +395,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (79 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the shape of Alpaca's data and the feed it's requested from, the earnings filter, the heartbeat, the backtester's fills and trailing stops, idle-cash funding, every safety rail, and the dashboard API (including that other sites can't start a run). GitHub Actions runs it on every push.
+The suite (92 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the shape of Alpaca's data and the feed it's requested from, the earnings filter, the heartbeat, the backtester's fills and trailing stops, idle-cash funding, every safety rail, the dashboard API (including that other sites can't start a run), and the server scheduler's timing across time zones and daylight-saving changes. GitHub Actions runs it on every push.
 
 ### View performance analytics
 
@@ -356,6 +410,17 @@ Prints a full performance report to the terminal and generates `performance.html
 ## Dashboard
 
 `python3 dashboard.py` opens a local page at `http://localhost:5001` that answers the day-to-day questions. It uses the same functions the bot trades with, so it can't disagree with what the bot would do:
+
+<p align="center">
+  <img src="docs/dashboard-demo.gif" width="900" alt="Demo: hovering the return chart shows the bot and SPY on each day, then the page scrolls to the watchlist's buy checklist and the run history">
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/watchlist-dark.png">
+    <img src="docs/watchlist-light.png" width="900" alt="The watchlist: for each ticker, price, 60-day sparkline, RSI, a check or cross for each of the four buy conditions, the trend, next earnings date and the current signal">
+  </picture>
+</p>
 
 - **Is it working?** Portfolio value and today's change, return since the first run against SPY over the same dates (chart, with a table view), and where the money is: in trades, parked in T-bills, or cash
 - **How close is each ticker to a buy?** The watchlist shows every buy condition as a ✓/✕ checklist (RSI dip, above the 200-day average, MACD turning up, volume), the 50/200-day trend, a 60-day price sparkline, the next earnings date (flagged during the blackout), and a plain-English note when a signal fires
