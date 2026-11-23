@@ -1,310 +1,474 @@
-import os, time, sys, subprocess, threading, webbrowser
-from datetime import datetime
-from flask import Flask, jsonify
-from common import BASE_DIR, CONFIG, get_client, open_trailing_stops, stop_level, trading_mode
-from safety import halt_reason
-from strategy import compute_signals, get_data, split_incomplete_bar, strategy_params
+"""Local web dashboard for the trading bot: http://localhost:5001
 
-TICKERS          = CONFIG['tickers']
-PARAMS           = strategy_params(CONFIG)
-STARTING_CAPITAL = CONFIG['starting_capital']
-IDLE             = CONFIG.get('idle_cash_ticker')
-PORT             = 5001
-app = Flask(__name__)
+Answers the day-to-day questions: is the bot beating SPY, how close is each ticker
+to a buy, how much room is left before a safety limit trips, and did the scheduled
+run happen. Every number comes from the functions the bot itself trades with
+(trader.signal_frame, safety.loss_metrics, trader.earnings_blackout), so the
+dashboard can't disagree with what the bot would do.
 
-# --- Signal cache: fetches all tickers once, reuses for 5 minutes ---
-_cache = {}
-_cache_time = 0
+It only answers requests addressed to localhost, and only starts a run when asked
+by its own page, so another website open in the browser can't read the account
+or trigger orders.
+"""
+import glob
+import os
+import plistlib
+import re
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, time as dtime, timedelta
+from urllib.parse import urlparse
 
-def get_signals():
-    global _cache, _cache_time
-    if time.time() - _cache_time < 300:
-        return _cache
-    result = {}
-    for ticker in TICKERS:
+import pandas as pd
+from flask import Flask, abort, jsonify, request
+
+import analytics
+import safety
+import trader
+from common import BASE_DIR, get_client, get_data_client, open_trailing_stops, stop_level, trading_mode
+from strategy import (MARKET_TZ, REASON_LABELS, get_alpaca_data, next_earnings_date,
+                      signal_reasons, split_incomplete_bar)
+
+HOST, PORT     = '127.0.0.1', 5001
+LOCAL_HOSTS    = {'127.0.0.1', 'localhost', '::1'}
+BENCHMARK      = 'SPY'
+SCHEDULE_PLIST = os.path.expanduser('~/Library/LaunchAgents/com.tradingbot.daily.plist')
+SPARK_DAYS     = 60
+RUN_TIMEOUT    = 300
+
+app = Flask(__name__, static_folder=os.path.join(BASE_DIR, 'static'), static_url_path='/static')
+
+
+# --- Small helpers ------------------------------------------------------------
+
+_cache, _cache_lock = {}, threading.Lock()
+
+
+def cached(key, ttl, fn):
+    """fn(), reused for `ttl` seconds. Failures are not cached, so they retry next time."""
+    with _cache_lock:
+        hit = _cache.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    value = fn()
+    with _cache_lock:
+        _cache[key] = (time.time(), value)
+    return value
+
+
+def num(x, digits=2):
+    """A float rounded for JSON, or None for missing/NaN."""
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    return None if x != x else round(x, digits)
+
+
+def iso(dt):
+    return dt.isoformat() if dt else None
+
+
+# --- Request guards -------------------------------------------------------------
+
+@app.before_request
+def only_this_machine():
+    # A Host check stops DNS rebinding: a website pointing its own domain at
+    # 127.0.0.1 to get past the browser's same-origin rule.
+    if urlparse('//' + request.host).hostname not in LOCAL_HOSTS:
+        abort(403)
+
+
+def from_own_page():
+    """Browsers send Origin on every POST; it must be this dashboard. Requiring JSON
+    also forces a CORS preflight on cross-site requests, which Flask never approves."""
+    origin = request.headers.get('Origin')
+    return request.is_json and (origin is None or urlparse(origin).netloc == request.host)
+
+
+# --- Account, positions and safety ----------------------------------------------
+
+def position_row(p, stops, portfolio_value):
+    entry, price, value = float(p.avg_entry_price), float(p.current_price), float(p.market_value)
+    stop = stop_level(stops.get(p.symbol))
+    idle = p.symbol == trader.IDLE
+    return {
+        'symbol':     p.symbol,
+        'qty':        int(float(p.qty)),
+        'idle':       idle,                       # parked cash: no stop by design
+        'entry':      num(entry),
+        'price':      num(price),
+        'value':      num(value),
+        'weight_pct': num(value / portfolio_value * 100, 1) if portfolio_value else None,
+        'pnl':        num(p.unrealized_pl),
+        'pnl_pct':    num((price - entry) / entry * 100),
+        'stop':       num(stop),
+        'room_to_stop_pct': num((price - stop) / price * 100, 1) if stop else None,
+        'protected':  idle or stop is not None,
+    }
+
+
+def allocation(positions, cash):
+    return {'invested': num(sum(p['value'] for p in positions if not p['idle'])),
+            'parked':   num(sum(p['value'] for p in positions if p['idle'])),
+            'cash':     num(cash)}
+
+
+def risk_status(portfolio_value, history, state, positions):
+    limits = safety.SAFETY
+    m      = safety.loss_metrics(portfolio_value, history, state.get('peak_since'))
+    held   = {p['symbol'] for p in positions if p['symbol'] in trader.TICKERS}
+    return {
+        'halted':      safety.halt_reason(),
+        'daily':       {'change_pct': num(m['daily_change_pct']), 'since': m['last_date'],
+                        'limit_pct': limits.get('max_daily_loss_pct')},
+        'drawdown':    {'pct': num(m['drawdown_pct']), 'peak': num(m['peak']),
+                        'limit_pct': limits.get('max_drawdown_pct'),
+                        'peak_since': state.get('peak_since')},
+        'slots':       {'held': len(held), 'max': trader.MAX_POSITIONS},
+        'groups':      [{'name': name, 'held': len(held & set(g['tickers'])), 'max': g['max_positions']}
+                        for name, g in trader.GROUPS.items()],
+        'unprotected': sorted(p['symbol'] for p in positions if not p['protected']),
+        'heartbeat':   bool(os.getenv('HEALTHCHECK_URL')),
+        'discord':     bool(os.getenv('DISCORD_WEBHOOK_URL')),
+        'earnings_blackout_days': trader.EARNINGS_BLACKOUT,
+    }
+
+
+# --- Schedule and run history ---------------------------------------------------
+
+def schedule_slots(path=SCHEDULE_PLIST):
+    """[(weekday, hour, minute)] from the installed launchd job, or None if not installed."""
+    try:
+        with open(path, 'rb') as f:
+            slots = plistlib.load(f).get('StartCalendarInterval', [])
+    except (OSError, plistlib.InvalidFileException):
+        return None
+    if isinstance(slots, dict):
+        slots = [slots]
+    return [(s.get('Weekday'), s.get('Hour', 0), s.get('Minute', 0)) for s in slots]
+
+
+def next_scheduled_run(slots, now):
+    """Next local time matching a launchd slot (launchd weekdays: 0 or 7 = Sunday, 1 = Monday)."""
+    for offset in range(8):
+        day = now.date() + timedelta(days=offset)
+        times = sorted(datetime.combine(day, dtime(hour, minute))
+                       for weekday, hour, minute in slots
+                       if weekday is None or weekday % 7 == day.isoweekday() % 7)
+        upcoming = [t for t in times if t > now]
+        if upcoming:
+            return upcoming[0]
+    return None
+
+
+def log_lines(limit=1500):
+    """The most recent lines across trades.log and its rotated copies, oldest first.
+
+    Rotated files can repeat lines that are also in a newer file; lines are stamped
+    to the millisecond, so exact repeats are dropped.
+    """
+    paths = sorted(glob.glob(os.path.join(BASE_DIR, 'trades.log*')), key=os.path.getmtime)
+    lines = []
+    for path in reversed(paths):
         try:
-            # Same inputs as trader.py: signals from the last *completed* bar
-            completed, live_price = split_incomplete_bar(get_data(ticker, period='2y'))
-            df  = compute_signals(completed, **PARAMS)
-            row = df.iloc[-1]
-            result[ticker] = {
-                'price':      round(live_price, 2),
-                'rsi':        round(float(row['rsi']), 1),
-                'rsi_signal': row['rsi_signal'],
-                'sma_signal': row['sma_signal'],
-                'bar_date':   df.index[-1].strftime('%b %d')
-            }
-        except Exception:
-            result[ticker] = {'price': None, 'rsi': None, 'bar_date': None,
-                              'rsi_signal': 'error', 'sma_signal': 'error'}
-    _cache = result
-    _cache_time = time.time()
-    return result
+            with open(path, errors='replace') as f:
+                lines = f.read().splitlines() + lines
+        except OSError:
+            continue
+        if len(lines) >= limit:
+            break
+    return list(dict.fromkeys(lines))[-limit:]
 
-@app.route('/api/data')
-def api_data():
+
+def parse_log_line(line):
+    parts = line.split(' | ', 2)
+    if len(parts) != 3:
+        return None                      # tracebacks and stray output
+    try:
+        when = datetime.strptime(parts[0][:19], '%Y-%m-%d %H:%M:%S')
+    except ValueError:
+        return None
+    return {'time': when.isoformat(), 'level': parts[1].strip(), 'msg': parts[2]}
+
+
+TICKER_LINE = re.compile(r'^[A-Z.]+ (\| \$|— no action)')   # per-ticker detail; the watchlist shows it
+
+
+def run_status(run):
+    msgs = [l['msg'] for l in run['lines']]
+    if any(m.startswith('Bot crashed') for m in msgs):
+        return 'crashed'
+    if any(m.startswith('SAFETY') for m in msgs):
+        return 'refused to run'
+    if any(m.startswith('Not running') for m in msgs):
+        return 'skipped (another run in progress)'
+    if any(m.startswith('Market is closed') for m in msgs):
+        return 'market closed'
+    return 'completed' if run['finished'] else 'did not finish'
+
+
+def recent_runs(entries, n=6):
+    """Group log entries into runs, newest first.
+
+    A run is bracketed by '=====' lines; newer logs add the mode to the opening one
+    ('===== [PAPER]'). Lines logged outside a run (a refusal before the header, a
+    skipped run) are grouped into a run of their own.
+    """
+    def new_run(e, finished, loose=False):
+        cutoff = datetime.fromisoformat(e['time']) + timedelta(minutes=15)
+        runs.append({'start': e['time'], 'cutoff': cutoff.isoformat(), 'finished': finished,
+                     'loose': loose, 'lines': []})
+
+    runs = []
+    for e in entries:
+        msg = e['msg']
+        current = runs[-1] if runs and e['time'] < runs[-1]['cutoff'] else None
+        if msg.startswith('='):
+            if '[' in msg or current is None or current['finished']:
+                new_run(e, finished=False)
+            else:
+                current['finished'] = True
+            continue
+        if current is None or (current['finished'] and not current['loose']):
+            new_run(e, finished=True, loose=True)
+            current = runs[-1]
+        if not TICKER_LINE.match(msg):
+            current['lines'].append(e)
+    out = []
+    for run in reversed(runs[-n:]):
+        levels = [l['level'] for l in run['lines']]
+        out.append({'start': run['start'], 'status': run_status(run),
+                    'errors': levels.count('ERROR'), 'warnings': levels.count('WARNING'),
+                    'lines': run['lines']})
+    return out
+
+
+# --- Performance --------------------------------------------------------------
+
+def benchmark_closes(start):
+    df = get_alpaca_data(BENCHMARK, get_data_client(), days=(date.today() - start).days + 7)
+    completed, _ = split_incomplete_bar(df)
+    closes = completed.loc[completed.index >= pd.Timestamp(start), 'Close']
+    if closes.empty:
+        raise ValueError(f'no {BENCHMARK} closes since {start}')
+    return closes
+
+
+def equity_curve(history):
+    """Portfolio snapshots and SPY on one scale: % return since the first snapshot."""
+    if not history:
+        return {'start': None, 'portfolio': [], 'benchmark': [], 'benchmark_error': None}
+    start, base = history[0]
+    portfolio = [{'date': d, 'value': num(v), 'return_pct': num((v / base - 1) * 100)}
+                 for d, v in history]
+    benchmark, error = [], None
+    try:
+        closes = cached(('benchmark', start, str(date.today())), 3600,
+                        lambda: benchmark_closes(date.fromisoformat(start)))
+        first = closes.iloc[0]
+        benchmark = [{'date': str(ts.date()), 'return_pct': num((c / first - 1) * 100)}
+                     for ts, c in closes.items()]
+    except Exception as e:
+        error = f'{type(e).__name__}: {e}'[:200]
+    return {'start': start, 'portfolio': portfolio, 'benchmark': benchmark, 'benchmark_error': error}
+
+
+def trade_summary(client):
+    trades = analytics.get_completed_trades(client)
+    wins   = [t['pnl'] for t in trades if t['pnl'] > 0]
+    losses = [-t['pnl'] for t in trades if t['pnl'] <= 0]
+    return {
+        'count':         len(trades),
+        'win_rate_pct':  num(len(wins) / len(trades) * 100, 1) if trades else None,
+        'total_pnl':     num(sum(t['pnl'] for t in trades)),
+        'profit_factor': num(sum(wins) / sum(losses)) if sum(losses) else None,
+        'avg_hold_days': num(sum(t['hold_days'] for t in trades) / len(trades), 1) if trades else None,
+        'recent': [{k: t[k] for k in ('symbol', 'entry_date', 'exit_date', 'hold_days', 'qty')}
+                   | {'entry_price': num(t['entry_price']), 'exit_price': num(t['exit_price']),
+                      'pnl': num(t['pnl']), 'pnl_pct': num(t['pnl_pct'])}
+                   for t in reversed(trades[-12:])],
+    }
+
+
+# --- Signals ----------------------------------------------------------------------
+
+def earnings_lookup(ticker, today):
+    try:
+        return next_earnings_date(ticker, today), None
+    except Exception as e:
+        return None, f'{type(e).__name__}: {e}'[:120]
+
+
+def signal_row(ticker, df, price, today, earnings=(None, None)):
+    """Where `ticker` stands against every buy and sell rule, on its last completed bar."""
+    row      = df.iloc[-1]
+    lookback = trader.PARAMS['lookback']
+    report, earnings_error = earnings
+    close, sma50, sma200 = float(row['Close']), float(row['sma_50']), float(row['sma_200'])
+    if row['sma_signal'] == 'buy':
+        trend = 'golden cross'
+    elif row['sma_signal'] == 'sell':
+        trend = 'death cross'
+    else:
+        trend = 'uptrend' if sma50 > sma200 else 'downtrend'
+    conditions = [
+        {'key': 'rsi_dipped',      'met': bool(row['rsi_dipped']),
+         'value': num(df['rsi'].tail(lookback).min(), 1)},
+        {'key': 'above_sma200',    'met': bool(row['above_sma200']),
+         'value': num((close / sma200 - 1) * 100, 1)},
+        {'key': 'macd_turning_up', 'met': bool(row['macd_turning_up']), 'value': None},
+        {'key': 'high_volume',     'met': bool(row['high_volume']),
+         'value': num(row['Volume'] / row['vol_sma20'], 2)},
+    ]
+    return {
+        'ticker':     ticker,
+        'bar_date':   str(df.index[-1].date()),
+        'price':      num(price if price is not None else close),
+        'change_pct': num((close / float(df['Close'].iloc[-2]) - 1) * 100),
+        'signal':     'sell' if row['sell'] else 'buy' if row['buy'] else 'none',
+        'reasons':    [REASON_LABELS[r] for r in signal_reasons(row)],
+        'rsi':        num(row['rsi'], 1),
+        'conditions': conditions,
+        'met':        sum(c['met'] for c in conditions),
+        'trend':      trend,
+        'trend_gap_pct': num((sma50 / sma200 - 1) * 100, 1),
+        'earnings':   {'date': str(report) if report else None, 'error': earnings_error,
+                       'blackout': bool(trader.earnings_blackout(today, report))},
+        'spark':      [num(c) for c in df['Close'].tail(SPARK_DAYS)],
+    }
+
+
+def _or_exception(fn):
+    def call(*args):
+        try:
+            return fn(*args)
+        except Exception as e:
+            return e
+    return call
+
+
+def build_signals():
+    today = datetime.now(MARKET_TZ).date()
+    try:
+        live = trader.live_prices(trader.TICKERS)
+    except Exception:
+        live = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        frames = dict(zip(trader.TICKERS, pool.map(_or_exception(trader.signal_frame), trader.TICKERS)))
+    rows = []
+    for t in trader.TICKERS:
+        df = frames[t]
+        if isinstance(df, Exception):
+            rows.append({'ticker': t, 'error': f'{type(df).__name__}: {df}'[:200]})
+            continue
+        # One at a time: next_earnings_date briefly changes yfinance's logger level
+        earnings = cached(('earnings', t, str(today)), 6 * 3600, lambda t=t: earnings_lookup(t, today))
+        rows.append(signal_row(t, df, live.get(t), today, earnings))
+    return {
+        'rows':  rows,
+        'rules': {'rsi_oversold': trader.PARAMS['rsi_oversold'],
+                  'rsi_overbought': trader.PARAMS['rsi_overbought'],
+                  'lookback': trader.PARAMS['lookback']},
+        'bar_date': max((r['bar_date'] for r in rows if 'bar_date' in r), default=None),
+    }
+
+
+# --- Routes -----------------------------------------------------------------------
+
+@app.get('/')
+def index():
+    return app.send_static_file('dashboard.html')
+
+
+@app.get('/api/overview')
+def api_overview():
     try:
         client  = get_client()
         account = client.get_account()
-        pv      = float(account.portfolio_value)
-        cash    = float(account.cash)
-        stops   = open_trailing_stops(client)
-
-        positions = []
-        for p in client.get_all_positions():
-            entry   = float(p.avg_entry_price)
-            current = float(p.current_price)
-            stop    = stop_level(stops.get(p.symbol))   # live trailing stop held at Alpaca
-            positions.append({
-                'symbol':  p.symbol,
-                'qty':     int(float(p.qty)),
-                'entry':   round(entry, 2),
-                'current': round(current, 2),
-                'pnl':     round(float(p.unrealized_pl), 2),
-                'pnl_pct': round((current - entry) / entry * 100, 2),
-                'stop':    round(stop, 2) if stop else None,
-                'idle':    p.symbol == IDLE,   # parked idle cash, intentionally has no stop
-                'value':   round(float(p.market_value), 2)
-            })
-
-        try:
-            with open(os.path.join(BASE_DIR, 'trades.log')) as f:
-                log = [l.strip() for l in f.readlines()[-15:] if l.strip()]
-        except OSError:
-            log = []
-
+        clock   = client.get_clock()
+        pv, cash    = float(account.portfolio_value), float(account.cash)
+        last_equity = float(account.last_equity or pv)
+        stops     = open_trailing_stops(client)
+        positions = sorted((position_row(p, stops, pv) for p in client.get_all_positions()),
+                           key=lambda p: (p['idle'], -(p['value'] or 0)))
+        history = safety.read_history(trader.PORTFOLIO_CSV)
+        state   = trader.load_state()
+        today   = datetime.now(MARKET_TZ).date()
+        slots   = schedule_slots()
+        last    = history[-1][0] if history else None
+        missed  = cached(('missed', last, str(today)), 600,
+                         lambda: [str(d) for d in safety.missed_trading_days(client, history, today)])
+        start   = trader.STARTING_CAPITAL
         return jsonify({
-            'portfolio_value': round(pv, 2),
-            'cash':            round(cash, 2),
-            'total_pnl':       round(pv - STARTING_CAPITAL, 2),
-            'total_pnl_pct':   round((pv - STARTING_CAPITAL) / STARTING_CAPITAL * 100, 2),
-            'max_positions':   CONFIG['max_positions'],
-            'mode':            trading_mode(),
-            'halted':          halt_reason(),
-            'rsi_oversold':    CONFIG['rsi_oversold'],
-            'rsi_overbought':  CONFIG['rsi_overbought'],
-            'positions':       positions,
-            'signals':         get_signals(),
-            'log':             log,
-            'updated':         datetime.now().strftime('%I:%M:%S %p')
+            'mode':    trading_mode(),
+            'idle_ticker': trader.IDLE,
+            'market':  {'open': bool(clock.is_open), 'next_open': iso(clock.next_open),
+                        'next_close': iso(clock.next_close)},
+            'account': {'portfolio_value': num(pv), 'cash': num(cash),
+                        'today_change': num(pv - last_equity),
+                        'today_change_pct': num((pv / last_equity - 1) * 100) if last_equity else None,
+                        'starting_capital': start,
+                        'total_pnl': num(pv - start), 'total_pnl_pct': num((pv / start - 1) * 100)},
+            'allocation': allocation(positions, cash),
+            'positions':  positions,
+            'risk':       risk_status(pv, history, state, positions),
+            'schedule':   {'installed': slots is not None,
+                           'next_run': iso(next_scheduled_run(slots, datetime.now())) if slots else None,
+                           'missed_days': missed},
+            'runs':    recent_runs(sorted((e for e in map(parse_log_line, log_lines()) if e),
+                                          key=lambda e: e['time'])),
+            'equity':  equity_curve(history),
+            'trades':  cached('trades', 300, lambda: trade_summary(client)),
         })
     except Exception as e:
-        return jsonify({'error': str(e)}), 500
+        app.logger.exception('overview failed')
+        return jsonify({'error': f'{type(e).__name__}: {e}'}), 500
 
-@app.route('/api/run')
-def api_run():
+
+@app.get('/api/signals')
+def api_signals():
     try:
-        result = subprocess.run(
-            [sys.executable, os.path.join(BASE_DIR, 'trader.py')],
-            capture_output=True, text=True, timeout=300,   # waits for fills now
-            cwd=BASE_DIR
-        )
-        return jsonify({'status': 'ok', 'output': result.stdout + result.stderr})
+        return jsonify(cached('signals', 300, build_signals))
     except Exception as e:
-        return jsonify({'status': 'error', 'output': str(e)})
+        app.logger.exception('signals failed')
+        return jsonify({'error': f'{type(e).__name__}: {e}'}), 500
 
-@app.route('/')
-def index():
-    return HTML
 
-HTML = """<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<title>Trading Bot</title>
-<style>
-*{margin:0;padding:0;box-sizing:border-box}
-body{background:#0d1117;color:#e6edf3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
-.nav{background:#161b22;border-bottom:1px solid #30363d;padding:16px 24px;display:flex;justify-content:space-between;align-items:center}
-.nav-title{font-size:18px;font-weight:600}
-.nav-right{display:flex;align-items:center;gap:12px}
-.updated{font-size:12px;color:#8b949e}
-.btn{padding:8px 16px;border-radius:6px;border:none;cursor:pointer;font-size:14px;font-weight:500}
-.btn-run{background:#238636;color:#fff}.btn-run:hover{background:#2ea043}
-.btn-run:disabled{background:#21262d;color:#8b949e;cursor:not-allowed}
-.btn-ref{background:#21262d;color:#e6edf3;border:1px solid #30363d}.btn-ref:hover{background:#30363d}
-.main{padding:24px;max-width:1200px;margin:0 auto}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:20px}
-.stat{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:20px}
-.stat-label{font-size:11px;color:#8b949e;margin-bottom:8px}
-.stat-value{font-size:22px;font-weight:600}
-.stat-sub{font-size:12px;color:#8b949e;margin-top:4px}
-.section{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:20px;margin-bottom:20px}
-.section-title{font-size:11px;font-weight:600;color:#8b949e;margin-bottom:16px}
-table{width:100%;border-collapse:collapse}
-th{font-size:12px;color:#8b949e;text-align:left;padding:8px 12px;border-bottom:1px solid #30363d;font-weight:500}
-td{padding:12px;border-bottom:1px solid #21262d;font-size:14px}
-tr:last-child td{border-bottom:none}
-.green{color:#3fb950}.red{color:#f85149}.gray{color:#8b949e}
-.signals-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
-.sig-card{background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:16px}
-.sig-ticker{font-size:16px;font-weight:600;margin-bottom:3px}
-.sig-price{font-size:13px;color:#8b949e;margin-bottom:8px}
-.sig-rsi{font-size:13px;margin-bottom:8px}
-.badges{display:flex;gap:6px;flex-wrap:wrap}
-.badge{font-size:11px;padding:3px 8px;border-radius:4px;font-weight:500}
-.b-buy{background:#1a4731;color:#3fb950}
-.b-sell{background:#3d1f1f;color:#f85149}
-.b-none{background:#21262d;color:#8b949e}
-.b-error{background:#3d2a1a;color:#d29922}
-.log-box{background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:12px;max-height:240px;overflow-y:auto;font-family:'SF Mono',Monaco,monospace;font-size:12px}
-.log-line{padding:2px 0;color:#8b949e}
-.log-buy{color:#3fb950}.log-sell{color:#f85149}.log-stop{color:#d29922}
-.empty{text-align:center;padding:32px;color:#8b949e;font-size:14px}
-.spinner{display:inline-block;width:11px;height:11px;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite;margin-right:6px;vertical-align:middle}
-@keyframes spin{to{transform:rotate(360deg)}}
-</style>
-</head>
-<body>
-<div class="nav">
-  <div class="nav-title">Trading Bot</div>
-  <div class="nav-right">
-    <span class="updated" id="updated">Loading...</span>
-    <button class="btn btn-ref" onclick="loadData()">Refresh</button>
-    <button class="btn btn-run" id="run-btn" onclick="runBot()">Run Bot Now</button>
-  </div>
-</div>
+@app.post('/api/run')
+def api_run():
+    if not from_own_page():
+        abort(403)
+    dry = (request.get_json(silent=True) or {}).get('dry', True) is not False
+    cmd = [sys.executable, os.path.join(BASE_DIR, 'trader.py')] + (['--dry-run'] if dry else [])
+    log_path = os.path.join(BASE_DIR, 'trades.log')
+    before = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=RUN_TIMEOUT, cwd=BASE_DIR)
+    except subprocess.TimeoutExpired:
+        return jsonify({'ok': False, 'dry': dry,
+                        'output': f'Still running after {RUN_TIMEOUT // 60} minutes — check trades.log'}), 504
+    output = result.stdout + result.stderr
+    if not dry:
+        # A real run logs to trades.log only; show what it just wrote
+        try:
+            with open(log_path, errors='replace') as f:
+                if os.path.getsize(log_path) >= before:
+                    f.seek(before)
+                output = f.read() + output
+        except OSError:
+            pass
+    with _cache_lock:
+        _cache.clear()                     # positions and signals may have changed
+    return jsonify({'ok': result.returncode == 0, 'dry': dry, 'output': output})
 
-<div class="main">
-  <div id="halt-banner" style="display:none;background:#3d1f1f;border:1px solid #f85149;color:#f85149;border-radius:10px;padding:14px 20px;margin-bottom:20px;font-size:14px"></div>
-  <div class="stats">
-    <div class="stat"><div class="stat-label">Portfolio value</div><div class="stat-value" id="pv">—</div></div>
-    <div class="stat"><div class="stat-label">Cash available</div><div class="stat-value" id="cash">—</div></div>
-    <div class="stat"><div class="stat-label">Total P&amp;L</div><div class="stat-value" id="pnl">—</div><div class="stat-sub" id="pnl-pct">—</div></div>
-    <div class="stat"><div class="stat-label">Positions</div><div class="stat-value" id="pos-count">—</div><div class="stat-sub" id="slots">—</div></div>
-  </div>
-
-  <div class="section">
-    <div class="section-title">Open positions</div>
-    <div id="positions"><div class="empty">Loading...</div></div>
-  </div>
-
-  <div class="section">
-    <div class="section-title">Market signals (from the last completed daily bar)</div>
-    <div class="signals-grid" id="signals"><div class="empty">Loading signals — this takes ~10 seconds on first load...</div></div>
-  </div>
-
-  <div class="section">
-    <div class="section-title">Trade log</div>
-    <div class="log-box" id="log"></div>
-  </div>
-</div>
-
-<script>
-const $ = id => document.getElementById(id);
-
-function fmtUSD(n) {
-  return '$' + Math.abs(n).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
-}
-function colorCls(n) { return n > 0 ? 'green' : n < 0 ? 'red' : 'gray'; }
-function badgeCls(s) {
-  if (s==='buy') return 'b-buy';
-  if (s==='sell') return 'b-sell';
-  if (s==='error') return 'b-error';
-  return 'b-none';
-}
-
-function renderPositions(positions) {
-  if (!positions.length) {
-    $('positions').innerHTML = '<div class="empty">No open positions</div>';
-    return;
-  }
-  let h = '<table><thead><tr><th>Symbol</th><th>Shares</th><th>Entry</th><th>Current</th><th>P&amp;L</th><th>P&amp;L %</th><th>Trailing stop</th><th>Value</th></tr></thead><tbody>';
-  for (const p of positions) {
-    const c = colorCls(p.pnl);
-    h += `<tr>
-      <td><strong>${p.symbol}</strong></td>
-      <td>${p.qty}</td>
-      <td>${fmtUSD(p.entry)}</td>
-      <td>${fmtUSD(p.current)}</td>
-      <td class="${c}">${p.pnl>=0?'+':'-'}${fmtUSD(p.pnl)}</td>
-      <td class="${c}">${p.pnl_pct>=0?'+':''}${p.pnl_pct.toFixed(2)}%</td>
-      <td class="${p.idle ? 'gray' : 'red'}">${p.idle ? 'idle cash' : p.stop != null ? fmtUSD(p.stop) : 'NOT SET'}</td>
-      <td>${fmtUSD(p.value)}</td>
-    </tr>`;
-  }
-  $('positions').innerHTML = h + '</tbody></table>';
-}
-
-function renderSignals(signals, oversold, overbought) {
-  let h = '';
-  for (const [ticker, s] of Object.entries(signals)) {
-    const rsiCls = !s.rsi ? 'gray' : s.rsi < oversold ? 'green' : s.rsi > overbought ? 'red' : 'gray';
-    h += `<div class="sig-card">
-      <div class="sig-ticker">${ticker}</div>
-      <div class="sig-price">${s.price ? '$'+s.price.toLocaleString() : '—'}</div>
-      <div class="sig-rsi">RSI: <span class="${rsiCls}">${s.rsi||'—'}</span>${s.bar_date ? ` <span class="gray">(${s.bar_date} close)</span>` : ''}</div>
-      <div class="badges">
-        <span class="badge ${badgeCls(s.rsi_signal)}">RSI: ${s.rsi_signal.toUpperCase()}</span>
-        <span class="badge ${badgeCls(s.sma_signal)}">SMA: ${s.sma_signal.toUpperCase()}</span>
-      </div>
-    </div>`;
-  }
-  $('signals').innerHTML = h;
-}
-
-function renderLog(lines) {
-  if (!lines.length) { $('log').innerHTML = '<div class="log-line">No entries yet</div>'; return; }
-  let h = '';
-  for (const line of lines) {
-    let cls = 'log-line';
-    if (line.includes('BUY'))  cls += ' log-buy';
-    else if (line.includes('SELL')) cls += ' log-sell';
-    else if (line.includes('STOP')) cls += ' log-stop';
-    h += `<div class="${cls}">${line}</div>`;
-  }
-  const box = $('log');
-  box.innerHTML = h;
-  box.scrollTop = box.scrollHeight;
-}
-
-async function loadData() {
-  try {
-    const d = await fetch('/api/data').then(r => r.json());
-    if (d.error) { $('updated').textContent = 'Error: ' + d.error; return; }
-
-    $('updated').textContent = d.mode.toUpperCase() + ' · Updated ' + d.updated;
-    const banner = $('halt-banner');
-    banner.style.display = d.halted ? 'block' : 'none';
-    banner.textContent = d.halted ? 'HALTED — no new buys (stops and exits still active): ' + d.halted
-                                    + '  ·  run `python trader.py --resume` to clear' : '';
-    $('pv').textContent   = '$' + d.portfolio_value.toLocaleString('en-US', {minimumFractionDigits:2});
-    $('cash').textContent = '$' + d.cash.toLocaleString('en-US', {minimumFractionDigits:2});
-
-    const pnlEl = $('pnl');
-    pnlEl.textContent  = (d.total_pnl >= 0 ? '+' : '-') + fmtUSD(d.total_pnl);
-    pnlEl.className    = 'stat-value ' + colorCls(d.total_pnl);
-    $('pnl-pct').textContent = (d.total_pnl_pct >= 0 ? '+' : '') + d.total_pnl_pct.toFixed(2) + '%';
-    $('pos-count').textContent = d.positions.filter(p => !p.idle).length;
-    $('slots').textContent = 'of ' + d.max_positions + ' slots';
-
-    renderPositions(d.positions);
-    renderSignals(d.signals, d.rsi_oversold, d.rsi_overbought);
-    renderLog(d.log);
-  } catch(e) {
-    $('updated').textContent = 'Connection error';
-  }
-}
-
-async function runBot() {
-  const btn = $('run-btn');
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span>Running...';
-  try {
-    await fetch('/api/run');
-    await loadData();
-  } catch(e) {}
-  btn.disabled = false;
-  btn.textContent = 'Run Bot Now';
-}
-
-loadData();
-setInterval(loadData, 60000);
-</script>
-</body>
-</html>"""
 
 if __name__ == '__main__':
-    threading.Timer(1.5, lambda: webbrowser.open(f'http://localhost:{PORT}')).start()
-    print(f"Dashboard running at http://localhost:{PORT}  —  press Ctrl+C to stop")
-    app.run(debug=False, port=PORT, use_reloader=False)
+    url = f'http://localhost:{PORT}'
+    threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    print(f"Dashboard running at {url}  —  press Ctrl+C to stop")
+    app.run(host=HOST, port=PORT, debug=False, use_reloader=False, threaded=True)

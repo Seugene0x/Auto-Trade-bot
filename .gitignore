@@ -12,3 +12,4 @@ backtest_trades.csv
 *.html
 HALT
 .trader.lock
+!static/*.html

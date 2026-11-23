@@ -57,7 +57,8 @@ class FakeClient:
 
     # account / market
     def get_clock(self):
-        return NS(is_open=True)
+        now = datetime.now(MARKET_TZ)
+        return NS(is_open=True, next_open=now + timedelta(days=1), next_close=now + timedelta(hours=3))
 
     def get_calendar(self, req):
         return weekday_calendar(req.start, req.end)
@@ -65,13 +66,14 @@ class FakeClient:
     def get_account(self):
         pv = self.cash + sum(q * PRICES[s] for s, q in self.positions.items())
         return NS(portfolio_value=str(pv), cash=str(self.cash), account_number=self.account_number,
-                  trading_blocked=False, account_blocked=False)
+                  trading_blocked=False, account_blocked=False, last_equity=str(pv))
 
     # positions
     def _pos(self, s):
         q = self.positions[s]
         return NS(symbol=s, qty=str(q), avg_entry_price=str(PRICES[s] * 0.9),
-                  current_price=str(PRICES[s]), market_value=str(q * PRICES[s]))
+                  current_price=str(PRICES[s]), market_value=str(q * PRICES[s]),
+                  unrealized_pl=str(q * PRICES[s] * 0.1))
 
     def get_all_positions(self):
         return [self._pos(s) for s in self.positions]

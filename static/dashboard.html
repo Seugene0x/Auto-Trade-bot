@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trading Bot</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.5 12l4-4.5 3 3 6-7' fill='none' stroke='%232a78d6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/dashboard.css">
+<script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>Trading bot</h1>
+    <span class="pill" id="mode">…</span>
+    <span class="market" id="market"></span>
+  </div>
+  <div class="actions">
+    <span class="updated" id="updated" aria-live="polite">Loading…</span>
+    <button type="button" class="btn" id="preview-btn" title="Runs the bot with --dry-run: shows what it would do, places no orders">Preview run</button>
+    <button type="button" class="btn btn-primary" id="run-btn">Run now</button>
+  </div>
+</header>
+
+<main class="page" id="page">
+  <div class="alerts" id="alerts"></div>
+
+  <section class="tiles" aria-label="Summary">
+    <div class="tile" id="tile-value"></div>
+    <div class="tile" id="tile-return"></div>
+    <div class="tile" id="tile-drawdown"></div>
+    <div class="tile" id="tile-allocation"></div>
+  </section>
+
+  <div class="row row-chart">
+    <figure class="card">
+      <div class="card-head">
+        <div>
+          <h2>Return vs SPY</h2>
+          <p class="sub" id="equity-sub"></p>
+        </div>
+        <button type="button" class="link-btn" id="equity-table-btn" aria-pressed="false" aria-controls="equity-table">Table</button>
+      </div>
+      <div class="legend" id="equity-legend"></div>
+      <div class="chart" id="equity-chart"></div>
+      <div class="table-wrap" id="equity-table" hidden></div>
+      <p class="note" id="equity-note" hidden></p>
+    </figure>
+    <section class="card">
+      <div class="card-head"><h2>Safety and schedule</h2></div>
+      <div id="safety"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <div class="card-head">
+      <div><h2>Positions</h2><p class="sub" id="positions-sub"></p></div>
+    </div>
+    <div class="table-wrap" id="positions"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <h2>Watchlist</h2>
+        <p class="sub" id="signals-sub">How close each ticker is to a buy</p>
+      </div>
+    </div>
+    <div class="table-wrap" id="signals"><p class="empty">Loading signals…</p></div>
+  </section>
+
+  <div class="row row-even">
+    <section class="card">
+      <div class="card-head"><h2>Completed trades</h2></div>
+      <div id="trades"></div>
+    </section>
+    <section class="card">
+      <div class="card-head"><div><h2>Recent runs</h2><p class="sub">From trades.log</p></div></div>
+      <div id="runs"></div>
+    </section>
+  </div>
+</main>
+
+<div class="tooltip" id="tooltip" hidden></div>
+
+<dialog id="run-dialog" aria-labelledby="run-title">
+  <div class="dialog-head">
+    <h2 id="run-title">Run</h2>
+    <button type="button" class="link-btn" id="run-close">Close</button>
+  </div>
+  <pre id="run-output"></pre>
+</dialog>
+</body>
+</html>

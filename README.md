@@ -168,7 +168,8 @@ trading-bot/
 ├── common.py              # Shared config loading, Alpaca client, position-group and stop helpers
 ├── safety.py              # Safety rails: account lock, halt switch, circuit breaker, data checks
 ├── backtest.py            # Portfolio backtest using the live rules, with Plotly chart output
-├── dashboard.py           # Flask web dashboard
+├── dashboard.py           # Flask web dashboard (JSON API + local-only guards)
+├── static/                # Dashboard page: HTML, CSS, and hand-drawn SVG charts in plain JS
 ├── analytics.py           # Performance report and analytics charts
 ├── config.json            # All configurable parameters
 ├── install_schedule.sh    # Installs/uninstalls the launchd schedule (macOS)
@@ -340,7 +341,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (69 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the shape of Alpaca's data and the feed it's requested from, the earnings filter, the heartbeat, the backtester's fills and trailing stops, idle-cash funding, and every safety rail. GitHub Actions runs it on every push.
+The suite (79 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the shape of Alpaca's data and the feed it's requested from, the earnings filter, the heartbeat, the backtester's fills and trailing stops, idle-cash funding, every safety rail, and the dashboard API (including that other sites can't start a run). GitHub Actions runs it on every push.
 
 ### View performance analytics
 
@@ -354,14 +355,16 @@ Prints a full performance report to the terminal and generates `performance.html
 
 ## Dashboard
 
-The web dashboard shows:
+`python3 dashboard.py` opens a local page at `http://localhost:5001` that answers the day-to-day questions. It uses the same functions the bot trades with, so it can't disagree with what the bot would do:
 
-- Paper/live mode, and a red banner whenever the bot is halted
-- Portfolio value, cash, and total P&L
-- Open positions with live P&L, entry price, and the current trailing-stop level from Alpaca (flagged `NOT SET` if a position is unprotected; the idle-cash fund is labelled `idle cash`)
-- Signal status for every ticker (RSI value, RSI signal, SMA signal) as of the last completed bar
-- Color-coded trade log (green = buy, red = sell, orange = stop-loss)
-- Run Bot Now button to trigger the strategy manually
+- **Is it working?** Portfolio value and today's change, return since the first run against SPY over the same dates (chart, with a table view), and where the money is: in trades, parked in T-bills, or cash
+- **How close is each ticker to a buy?** The watchlist shows every buy condition as a ✓/✕ checklist (RSI dip, above the 200-day average, MACD turning up, volume), the 50/200-day trend, a 60-day price sparkline, the next earnings date (flagged during the blackout), and a plain-English note when a signal fires
+- **How much room is left?** Daily-loss and drawdown meters against their auto-halt limits, slots and group caps used, and every position's distance to its broker-side trailing stop
+- **Did it run?** Last run and its outcome, missed trading days, the next scheduled run (read from the installed launchd job), and whether the heartbeat monitor and Discord alerts are set up, plus the log of recent runs grouped by run
+- **Banners** for anything that needs action: a halt, a position with no stop, missed runs, or a missing schedule
+- **Preview run** (a dry run that shows what the bot would do right now) and **Run now** (asks for confirmation first)
+
+Light and dark mode follow the system setting. The server only answers requests addressed to `localhost`, and only its own page can start a run (a JSON POST checked against the page's origin), so another website open in your browser can't read the account or trigger orders.
 
 ---
 

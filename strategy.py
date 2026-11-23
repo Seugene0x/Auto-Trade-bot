@@ -129,19 +129,17 @@ def generate_rsi_signals(df, rsi_oversold=35, rsi_overbought=70, lookback=3):
     df = df.copy()
     df['rsi_signal'] = 'none'
 
-    high_vol       = df['Volume'] > df['vol_sma20']
-    macd_turning_up = df['macd_hist'] > df['macd_hist'].shift(1)
-
     # Buy the bounce, not the bottom: RSI was oversold within the last
     # `lookback` bars and MACD momentum is now turning up. (Requiring RSI < 35
     # and MACD > signal on the same bar almost never happens — the two
-    # conditions are close to mutually exclusive.)
-    buy_condition = (
-        _within(df['rsi'] < rsi_oversold, lookback) &
-        (df['Close'] > df['sma_200']) &
-        macd_turning_up &
-        high_vol
-    )
+    # conditions are close to mutually exclusive.) Each condition is kept as a
+    # column so the dashboard can show how close a ticker is to a buy.
+    df['rsi_dipped']      = _within(df['rsi'] < rsi_oversold, lookback)
+    df['above_sma200']    = df['Close'] > df['sma_200']
+    df['macd_turning_up'] = df['macd_hist'] > df['macd_hist'].shift(1)
+    df['high_volume']     = df['Volume'] > df['vol_sma20']
+    buy_condition = (df['rsi_dipped'] & df['above_sma200'] &
+                     df['macd_turning_up'] & df['high_volume'])
     # Sell: overbought RSI + MACD below its signal line
     sell_condition = (
         (df['rsi'] > rsi_overbought) &

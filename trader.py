@@ -219,10 +219,15 @@ def report_filled_stops(client, state):
 
 
 # --- Signals ---
-def get_signal(ticker):
+def signal_frame(ticker):
+    """Indicators and signals on completed daily bars (the dashboard shows the same frame)."""
     bars = get_alpaca_data(ticker, get_data_client())
     completed, _ = split_incomplete_bar(bars)   # never trade off a half-formed bar
-    df  = compute_signals(completed, **PARAMS)
+    return compute_signals(completed, **PARAMS)
+
+
+def get_signal(ticker):
+    df  = signal_frame(ticker)
     row = df.iloc[-1]
     return {
         'bar_date':   df.index[-1].date(),
@@ -369,7 +374,12 @@ def earnings_conflict(ticker, today):
     except Exception as e:
         log.warning(f"{ticker}: could not check the earnings date ({e}) — not blocking the buy")
         return None
-    if report is None:
+    return earnings_blackout(today, report)
+
+
+def earnings_blackout(today, report):
+    """The blackout rule on its own, for a known report date (None = no date on file)."""
+    if not EARNINGS_BLACKOUT or report is None:
         return None
     days = int(np.busday_count(today, report))
     if days <= EARNINGS_BLACKOUT:

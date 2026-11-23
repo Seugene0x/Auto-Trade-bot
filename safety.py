@@ -79,27 +79,33 @@ def read_history(path):
     return out
 
 
-def loss_limit_breach(portfolio_value, history, peak_since=None):
-    """Reason string if a loss limit is breached, else None.
+def loss_metrics(portfolio_value, history, peak_since=None):
+    """The two numbers the circuit breaker watches (also shown on the dashboard).
 
-    Daily limit compares with the last recorded snapshot (i.e. since the last run).
-    Drawdown limit compares with the highest snapshot since `peak_since` (reset on --resume).
+    daily_change_pct: change since the last recorded snapshot (i.e. since the last run),
+                      None if there is no history yet.
+    drawdown_pct:     distance below the highest snapshot since `peak_since` (reset on --resume).
     """
+    out = {'last_date': None, 'daily_change_pct': None}
+    if history:
+        last_date, last_pv = history[-1]
+        out.update(last_date=last_date, daily_change_pct=(portfolio_value - last_pv) / last_pv * 100)
+    peak = max([v for d, v in history if d >= (peak_since or '')] + [portfolio_value])
+    out.update(peak=peak, drawdown_pct=(portfolio_value - peak) / peak * 100)
+    return out
+
+
+def loss_limit_breach(portfolio_value, history, peak_since=None):
+    """Reason string if a loss limit is breached, else None."""
     max_day = SAFETY.get('max_daily_loss_pct')
     max_dd  = SAFETY.get('max_drawdown_pct')
-    if history and max_day:
-        last_date, last_pv = history[-1]
-        change = (portfolio_value - last_pv) / last_pv * 100
-        if change <= -max_day:
-            return (f"portfolio fell {change:.1f}% since the last run on {last_date} "
-                    f"(limit -{max_day}%)")
-    if max_dd:
-        values = [v for d, v in history if d >= (peak_since or '')] + [portfolio_value]
-        peak = max(values)
-        drawdown = (portfolio_value - peak) / peak * 100
-        if drawdown <= -max_dd:
-            return (f"portfolio is {drawdown:.1f}% below its peak of ${peak:,.0f} "
-                    f"(limit -{max_dd}%)")
+    m = loss_metrics(portfolio_value, history, peak_since)
+    if max_day and m['daily_change_pct'] is not None and m['daily_change_pct'] <= -max_day:
+        return (f"portfolio fell {m['daily_change_pct']:.1f}% since the last run on "
+                f"{m['last_date']} (limit -{max_day}%)")
+    if max_dd and m['drawdown_pct'] <= -max_dd:
+        return (f"portfolio is {m['drawdown_pct']:.1f}% below its peak of ${m['peak']:,.0f} "
+                f"(limit -{max_dd}%)")
     return None
 
 
