@@ -22,3 +22,18 @@ jobs:
       # No API keys needed: the suite uses a fake Alpaca client and synthetic prices
       - name: Run tests
         run: pytest
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the compose file
+        run: touch .env && docker compose config --quiet
+
+      - name: Build the image
+        run: docker build -t trading-bot .
+
+      # Every entry point must import inside the image (importing needs no API keys)
+      - name: Smoke test
+        run: docker run --rm trading-bot python -c "import trader, dashboard, scheduler; print('ok')"

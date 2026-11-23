@@ -1,0 +1,26 @@
+# Secrets: passed at runtime by docker compose, never copied into the image
+.env
+.env.*
+
+# Local tooling and history
+.git
+.github
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+docs/
+Backtests (charts)/
+
+# Runtime files: these live in the /data volume
+trades.log*
+launchd.log
+bot_state.json*
+portfolio_history.csv
+backtest_trades.csv
+schedule.json
+HALT
+.trader.lock
+*.html
+!static/*.html

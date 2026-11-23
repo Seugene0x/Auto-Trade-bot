@@ -17,7 +17,7 @@ from alpaca.trading.enums import OrderSide, OrderStatus, OrderType, QueryOrderSt
 from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest, TrailingStopOrderRequest
 
 import safety
-from common import (BASE_DIR, CONFIG, blocking_group, describe_stop, get_client, get_data_client,
+from common import (CONFIG, DATA_DIR, blocking_group, describe_stop, get_client, get_data_client,
                     open_trailing_stops, plan_position, stop_level, trading_mode)
 from strategy import (MARKET_TZ, compute_signals, describe, get_alpaca_data, get_data,
                       next_earnings_date, signal_reasons, split_incomplete_bar, strategy_params)
@@ -38,8 +38,8 @@ if IDLE in TICKERS:
     raise ValueError(f"idle_cash_ticker {IDLE} is also in tickers — use a different fund "
                      f"(e.g. IVV instead of SPY) so the bot can tell the two apart")
 
-STATE_FILE    = os.path.join(BASE_DIR, 'bot_state.json')
-PORTFOLIO_CSV = os.path.join(BASE_DIR, 'portfolio_history.csv')
+STATE_FILE    = os.path.join(DATA_DIR, 'bot_state.json')
+PORTFOLIO_CSV = os.path.join(DATA_DIR, 'portfolio_history.csv')
 
 DRY_RUN = False   # set from --dry-run: no orders, no file writes, no Discord
 
@@ -55,13 +55,14 @@ def setup_logging():
     if not DRY_RUN:
         # Rotates at midnight, keeps 30 days
         file_handler = logging.handlers.TimedRotatingFileHandler(
-            os.path.join(BASE_DIR, 'trades.log'), when='midnight', backupCount=30
+            os.path.join(DATA_DIR, 'trades.log'), when='midnight', backupCount=30
         )
         file_handler.setFormatter(fmt)
         log.addHandler(file_handler)
     # Echo to the console only when someone is watching. Scheduled runs send
     # stderr to launchd.log, so this keeps every line from being written twice.
-    if DRY_RUN or sys.stderr.isatty():
+    # In Docker, LOG_TO_STDOUT=1 puts runs in `docker compose logs`.
+    if DRY_RUN or sys.stderr.isatty() or os.getenv('LOG_TO_STDOUT'):
         stream_handler = logging.StreamHandler()
         stream_handler.setFormatter(fmt)
         log.addHandler(stream_handler)

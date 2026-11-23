@@ -21,6 +21,7 @@ def api(env, monkeypatch):
     monkeypatch.setattr(dashboard, 'benchmark_closes',
                         lambda start: pd.Series([500.0, 510.0], index=pd.to_datetime([start, '2026-12-31'])))
     monkeypatch.setattr(dashboard, 'schedule_slots', lambda: [(d, 10, 0) for d in range(1, 6)])
+    monkeypatch.setattr(dashboard, 'docker_schedule', lambda: None)
     monkeypatch.setattr(dashboard, 'log_lines', lambda: [])
     env.api = dashboard.app.test_client()
     return env
@@ -124,7 +125,7 @@ def test_lines_repeated_across_rotated_logs_are_read_once(tmp_path, monkeypatch)
            '2026-11-20 09:35:06,002 | INFO | ' + '=' * 55]
     (tmp_path / 'trades.log.2026-11-12').write_text('\n'.join(run) + '\n')
     (tmp_path / 'trades.log').write_text('\n'.join(run) + '\n')
-    monkeypatch.setattr(dashboard, 'BASE_DIR', str(tmp_path))
+    monkeypatch.setattr(dashboard, 'DATA_DIR', str(tmp_path))
     assert dashboard.log_lines() == run
 
 

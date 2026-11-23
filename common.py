@@ -7,6 +7,11 @@ from dotenv import load_dotenv
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, '.env'))
 
+# Where runtime files live: state, portfolio history, logs, HALT and lock files.
+# The project folder by default; Docker points it at a persistent volume.
+DATA_DIR = os.path.abspath(os.getenv('DATA_DIR') or BASE_DIR)
+os.makedirs(DATA_DIR, exist_ok=True)
+
 with open(os.path.join(BASE_DIR, 'config.json')) as f:
     CONFIG = json.load(f)
 

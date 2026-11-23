@@ -13,10 +13,10 @@ import os
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 
-from common import BASE_DIR, CONFIG
+from common import CONFIG, DATA_DIR
 
-HALT_FILE = os.path.join(BASE_DIR, 'HALT')
-LOCK_FILE = os.path.join(BASE_DIR, '.trader.lock')
+HALT_FILE = os.path.join(DATA_DIR, 'HALT')
+LOCK_FILE = os.path.join(DATA_DIR, '.trader.lock')
 SAFETY    = CONFIG.get('safety', {})
 
 

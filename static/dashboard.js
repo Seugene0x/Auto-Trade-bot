@@ -453,8 +453,10 @@ function renderSafety(d) {
       s.missed_days.map((x) => fmtDay(x)).join(', ')));
   }
   rows.push(s.installed
-    ? srow('good', `Next run ${fmtWhen(s.next_run)}`, 'Scheduled with launchd. Catches up after sleep.')
-    : srow('warning', 'Schedule not installed', ['Run ', code('./install_schedule.sh')]));
+    ? srow('good', `Next run ${fmtWhen(s.next_run)}`, s.source === 'docker'
+        ? 'Scheduled by the Docker scheduler on the server.'
+        : 'Scheduled with launchd. Catches up after sleep.')
+    : srow('warning', 'Schedule not installed', ['Run ', code('./install_schedule.sh'), ' or deploy with Docker.']));
   rows.push(r.heartbeat
     ? srow('good', 'Heartbeat monitor on', 'You get an alert if a run never happens.')
     : srow('warning', 'Heartbeat monitor off', ['Add ', code('HEALTHCHECK_URL'), ' to .env (see the README).']));

@@ -11,6 +11,7 @@ by its own page, so another website open in the browser can't read the account
 or trigger orders.
 """
 import glob
+import json
 import os
 import plistlib
 import re
@@ -29,11 +30,14 @@ from flask import Flask, abort, jsonify, request
 import analytics
 import safety
 import trader
-from common import BASE_DIR, get_client, get_data_client, open_trailing_stops, stop_level, trading_mode
+from common import (BASE_DIR, DATA_DIR, get_client, get_data_client, open_trailing_stops,
+                    stop_level, trading_mode)
 from strategy import (MARKET_TZ, REASON_LABELS, get_alpaca_data, next_earnings_date,
                       signal_reasons, split_incomplete_bar)
 
-HOST, PORT     = '127.0.0.1', 5001
+# Docker sets DASHBOARD_HOST=0.0.0.0 inside the container; compose still only
+# publishes the port on the server's own 127.0.0.1 (reach it over an SSH tunnel).
+HOST, PORT     = os.getenv('DASHBOARD_HOST', '127.0.0.1'), 5001
 LOCAL_HOSTS    = {'127.0.0.1', 'localhost', '::1'}
 BENCHMARK      = 'SPY'
 SCHEDULE_PLIST = os.path.expanduser('~/Library/LaunchAgents/com.tradingbot.daily.plist')
@@ -141,6 +145,26 @@ def risk_status(portfolio_value, history, state, positions):
 
 # --- Schedule and run history ---------------------------------------------------
 
+def docker_schedule(path=None):
+    """The Docker scheduler's status file ({'next_run': iso}), or None when not running in Docker."""
+    try:
+        with open(path or os.path.join(DATA_DIR, 'schedule.json')) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def schedule_info(now):
+    """Where the schedule comes from (Docker scheduler or launchd) and the next run."""
+    docker = docker_schedule()
+    if docker and docker.get('next_run'):
+        return {'installed': True, 'source': 'docker', 'next_run': docker['next_run']}
+    slots = schedule_slots()
+    if slots is None:
+        return {'installed': False, 'source': None, 'next_run': None}
+    return {'installed': True, 'source': 'launchd', 'next_run': iso(next_scheduled_run(slots, now))}
+
+
 def schedule_slots(path=SCHEDULE_PLIST):
     """[(weekday, hour, minute)] from the installed launchd job, or None if not installed."""
     try:
@@ -172,7 +196,7 @@ def log_lines(limit=1500):
     Rotated files can repeat lines that are also in a newer file; lines are stamped
     to the millisecond, so exact repeats are dropped.
     """
-    paths = sorted(glob.glob(os.path.join(BASE_DIR, 'trades.log*')), key=os.path.getmtime)
+    paths = sorted(glob.glob(os.path.join(DATA_DIR, 'trades.log*')), key=os.path.getmtime)
     lines = []
     for path in reversed(paths):
         try:
@@ -399,7 +423,6 @@ def api_overview():
         history = safety.read_history(trader.PORTFOLIO_CSV)
         state   = trader.load_state()
         today   = datetime.now(MARKET_TZ).date()
-        slots   = schedule_slots()
         last    = history[-1][0] if history else None
         missed  = cached(('missed', last, str(today)), 600,
                          lambda: [str(d) for d in safety.missed_trading_days(client, history, today)])
@@ -417,9 +440,7 @@ def api_overview():
             'allocation': allocation(positions, cash),
             'positions':  positions,
             'risk':       risk_status(pv, history, state, positions),
-            'schedule':   {'installed': slots is not None,
-                           'next_run': iso(next_scheduled_run(slots, datetime.now())) if slots else None,
-                           'missed_days': missed},
+            'schedule':   schedule_info(datetime.now()) | {'missed_days': missed},
             'runs':    recent_runs(sorted((e for e in map(parse_log_line, log_lines()) if e),
                                           key=lambda e: e['time'])),
             'equity':  equity_curve(history),
@@ -445,7 +466,7 @@ def api_run():
         abort(403)
     dry = (request.get_json(silent=True) or {}).get('dry', True) is not False
     cmd = [sys.executable, os.path.join(BASE_DIR, 'trader.py')] + (['--dry-run'] if dry else [])
-    log_path = os.path.join(BASE_DIR, 'trades.log')
+    log_path = os.path.join(DATA_DIR, 'trades.log')
     before = os.path.getsize(log_path) if os.path.exists(log_path) else 0
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=RUN_TIMEOUT, cwd=BASE_DIR)
@@ -469,6 +490,7 @@ def api_run():
 
 if __name__ == '__main__':
     url = f'http://localhost:{PORT}'
-    threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    if HOST == '127.0.0.1':   # on a desktop, not in a container
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     print(f"Dashboard running at {url}  —  press Ctrl+C to stop")
     app.run(host=HOST, port=PORT, debug=False, use_reloader=False, threaded=True)

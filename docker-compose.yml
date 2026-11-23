@@ -1,0 +1,37 @@
+# Run the bot on an always-on server:   docker compose up -d --build
+#
+#   scheduler  runs trader.py every weekday at schedule_time (New York time)
+#   dashboard  serves the dashboard on the server's own 127.0.0.1:5001;
+#              open it from your laptop through an SSH tunnel (see README)
+#
+# API keys come from .env at runtime. Runtime files (portfolio history, state,
+# logs, HALT) live in the "botdata" volume, so they survive rebuilds.
+
+x-bot: &bot
+  build: .
+  image: trading-bot
+  env_file: .env
+  volumes:
+    - botdata:/data
+  restart: unless-stopped
+
+services:
+  scheduler:
+    <<: *bot
+    command: ["python", "scheduler.py"]
+
+  dashboard:
+    <<: *bot
+    command: ["python", "dashboard.py"]
+    environment:
+      DASHBOARD_HOST: 0.0.0.0        # inside the container only
+    ports:
+      - "127.0.0.1:5001:5001"        # never exposed to the internet
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  botdata:
