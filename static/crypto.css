@@ -1,0 +1,41 @@
+/* Crypto page additions on top of dashboard.css (same tokens, light and dark). */
+
+/* The call */
+.call-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; }
+.call { font-size: 44px; font-weight: 600; line-height: 1.05; letter-spacing: -0.01em; }
+.call .arrow { font-size: 30px; margin-right: 6px; vertical-align: 4px; }
+.call.up .arrow { color: var(--up); }
+.call.down .arrow { color: var(--down); }
+.call-prob { font-size: 15px; color: var(--ink-2); }
+.call-window { color: var(--ink-2); font-size: 13px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+/* P(up) scale: DOWN on the left, UP on the right, 50% in the middle */
+.pscale { margin: 18px 0 6px; }
+.pscale-track { position: relative; height: 8px; border-radius: 999px; background: var(--track); }
+.pscale-mid { position: absolute; left: 50%; top: -4px; bottom: -4px; width: 1px; background: var(--axis); }
+.pscale-mark {
+  position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+  background: var(--series-1); box-shadow: 0 0 0 2px var(--surface);
+}
+.pscale-labels { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+.live { margin-top: 12px; font-size: 14px; }
+.live strong { font-variant-numeric: tabular-nums; }
+
+/* Last calls: one square per window, ✓ right, ✕ wrong, · still open */
+.strip { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 8px; }
+.strip span {
+  width: 18px; height: 18px; border-radius: 4px; display: grid; place-items: center;
+  font-size: 10px; font-weight: 700; color: #fff; background: var(--axis);
+}
+.strip .hit { background: var(--good); }
+.strip .miss { background: var(--critical); }
+.strip .open { background: var(--surface-2); color: var(--ink-2); }
+.strip-legend { font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+.mini-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin-top: 16px; }
+.mini-stats .stat-value { font-size: 17px; }
+
+.setup ol { margin: 8px 0 0 18px; display: grid; gap: 6px; }
+.setup li { color: var(--ink-2); }
+.setup code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }

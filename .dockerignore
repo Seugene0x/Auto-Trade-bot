@@ -24,3 +24,4 @@ HALT
 .trader.lock
 *.html
 !static/*.html
+crypto_data/

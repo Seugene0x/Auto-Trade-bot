@@ -31,6 +31,8 @@ An automated stock trading bot built in Python using the Alpaca Markets API. The
 - **Safety rails** — paper/live account lock, halt switch, loss circuit breaker, price and stale-data checks, order caps, missed-run alerts, and a dead man's switch that alerts you when a run never happens
 - **Dry-run mode** — see what the bot would do without placing orders
 - **Runs on a server** — Docker image and compose file with a built-in weekday scheduler, so the bot doesn't depend on a laptop being awake
+- **Risky crypto bot** — a separate bot trading $10,000 of paper money in crypto around the clock, on its own paper account with its own safety limits
+- **15-minute Bitcoin prediction** — predicts whether BTC ends each 15-minute window up or down, and scores every call against what happened
 - **Config-driven** — all parameters controlled from `config.json`
 
 ---
@@ -167,6 +169,81 @@ The default loss limits suit the BIL setup (historical worst drawdown under 10%)
 
 ---
 
+## Crypto Bot (risky, paper only)
+
+A second, separate bot that trades crypto around the clock with **$10,000 of paper money** and deliberately more risk per trade than the stock bot. It runs on **its own Alpaca paper account**, so it can never touch the stock bot's money, positions or safety limits. It refuses to run with the stock bot's keys, on the stock bot's account, or on a live account; there is no live mode. If its account holds more than $10,000, it treats the rest as untouchable and trades only its slice.
+
+| | Stock bot | Crypto bot |
+|---|---|---|
+| Money | the whole $100k paper account | $10,000 on its own paper account |
+| Runs | weekdays at 10:00 | every 30 minutes (:05 and :35), 24/7 |
+| Risk per trade | equal-weight positions, 7% trailing stop | 2% of the budget lost if the stop is hit |
+| Largest position | 1/11 of the account | 35% of the budget |
+| Auto-halt | −3% in a day, −15% from peak | −10% in 24 hours, −30% from peak |
+
+**Strategy** (`crypto_strategy.py`, shared by the live bot and its backtest): buy a coin when its hourly close breaks above its highest price of the last **20 days** while it's in an uptrend (price above its ~50-day average, and the 20-day average above that). The stop trails **16 × the hourly ATR**, about three days of typical movement, below the highest close; the bot also exits on a close below the 10-day low. Crypto has no trailing-stop order type at Alpaca, so the stop is a **stop-limit order held at Alpaca** that the bot ratchets up every run; if a fast drop skips past its limit, the next run sells at market. It runs every 30 minutes, but the signals come from completed hourly bars, so each bar's buy decisions are made once: the :35 run re-checks stops and prices, and won't buy back a coin that was stopped out since the :05 run. Up to 4 coins, 2 new buys per hour, 6 per day, total risk across all open stops capped at 8%, and every buy needs Alpaca's price to agree with Coinbase's within 3%. Watchlist: BTC, ETH, SOL, XRP, DOGE, AVAX, LINK, LTC.
+
+**Backtest** on Alpaca's hourly data, $10,000, fees 0.25% plus 0.05% slippage per side (total return / worst drop):
+
+| | 2021 | 2022 | 2023 | 2024 | 2025–26 | 2021–26 |
+|---|---|---|---|---|---|---|
+| **Crypto bot** | +58% / −17% | −14% / −16% | +8% / −21% | −8% / −30% | −6% / −21% | **+26% / −34%** |
+| BTC buy and hold | −0% / −55% | −65% / −67% | +156% / −22% | +120% / −32% | −37% / −56% | +29% / −77% |
+| All 8 coins, buy and hold | +231% / −70% | −72% / −76% | +116% / −44% | +195% / −45% | −60% / −71% | +50% / −87% |
+
+What that means:
+- It roughly matched holding BTC over five and a half years with **less than half the worst drop**, mainly by sitting out most of 2022's crash. But it **badly lagged the 2023–24 bull market**. "Risky" here means concentrated bets on volatile coins, not a promise of higher returns.
+- The first version (2-day breakouts with tight hourly stops) **lost 99%**: hourly breakouts are close to a coin flip, and 0.6% per round trip in costs ate it. Widening the stop fixed it, and results improved steadily from 3 to 16 ATR. 16 was the best of six settings tried on this same data, so expect live results to be somewhat worse than the table.
+- Alpaca's history starts in 2021 (XRP only from 2024, AVAX from late 2021).
+
+```bash
+python crypto_bot.py --dry-run             # what it would do right now: no orders, no files, no alerts
+python crypto_bot.py --backtest --days 730 # replay the rules on the last two years
+python crypto_bot.py --status              # slice value, drawdown, positions, halt state
+python crypto_bot.py --halt "reason"       # stop new buys (stops and exits keep working); --resume to clear
+./install_crypto_schedule.sh               # run it every 30 minutes on the Mac (plus the 15-minute predictor)
+```
+
+### 15-minute Bitcoin prediction
+
+`btc_predict.py` answers the question behind the **"BTC Up or Down – 15 minutes"** prediction markets (Polymarket, Kalshi, Robinhood): will Bitcoin end this 15-minute window higher than it started? At the start of every window it retrains a small logistic-regression model on the last 90 days of Coinbase 15-minute candles and predicts the chance of "up". Coinbase feeds the index these markets settle on, while Alpaca's own BTC trades are too thin for 15-minute candles. The inputs are recent returns over 15 minutes to a day (scaled by volatility), RSI, distance from the 20-candle average, position in the 4-hour range, and time of day. **It predicts only; it never trades.** Every call is saved and scored when its window closes.
+
+Walk-forward test over the last 180 days: 17,368 windows, retrained each day on only the 90 days before it.
+
+| | Result |
+|---|---|
+| BTC closed up | 49.0% of windows |
+| Model right | **52.1%** (coin flip 50.0%, always guessing "down" 51.0%; ±0.7 points is noise) |
+| When ≥55% confident (20% of windows) | 54.6% right |
+| Calibration | windows it rated least likely to rise rose 45.8% of the time; most likely, 55.3% |
+| Brier score | 0.2495 (coin flip 0.2500) |
+
+That is a small but real-looking edge, and nowhere near enough to trade spot BTC: a typical 15-minute move is smaller than the ~0.5% round trip in fees. On prediction markets the contracts are priced by other traders and carry fees and spreads, so the edge against a flat 50¢ shown in the backtest would shrink or disappear. Treat it as a scored forecast.
+
+```bash
+python btc_predict.py                       # predict the window that just opened, score finished ones
+python btc_predict.py --status              # the last calls and running accuracy (24 h, 7 days, all time)
+python btc_predict.py --backtest --days 180 # the walk-forward test above
+```
+
+### Setting up the crypto bot
+
+1. In Alpaca's dashboard, add a **second paper account** from the account menu with a $10,000 balance, and generate its API keys.
+2. Add them to `.env` (the stock bot's keys stay as they are):
+   ```
+   CRYPTO_ALPACA_API_KEY=...
+   CRYPTO_ALPACA_SECRET_KEY=...
+   CRYPTO_DISCORD_WEBHOOK_URL=...   # optional; falls back to DISCORD_WEBHOOK_URL
+   CRYPTO_HEALTHCHECK_URL=...       # optional; cron "5,35 * * * *", UTC, 30-minute grace
+   ```
+3. `python crypto_bot.py --dry-run`, then `./install_crypto_schedule.sh`, or on a server `docker compose up -d`, which includes the `crypto` and `btc15m` services. Until the keys exist, a dry run borrows the stock bot's paper keys read-only, so you can try it first.
+
+Its files live in `crypto_data/` (state, value history, log, predictions), separate from the stock bot's. While the Mac sleeps, the stop-limit orders at Alpaca keep protecting open positions.
+
+**Ideas taken from [day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill):** sizing each trade from its stop distance, capping the total risk across open stops (refusing a trade rather than shrinking it), and per-day trade caps. That pack is a hands-on intraday stock toolkit, so its scanner, entry timer and broker skills don't fit an automated bot.
+
+---
+
 ## Project Structure
 
 ```
@@ -182,6 +259,11 @@ trading-bot/
 ├── config.json            # All configurable parameters
 ├── install_schedule.sh    # Installs/uninstalls the launchd schedule (macOS)
 ├── scheduler.py           # Weekday scheduler for servers (runs in Docker)
+├── crypto_bot.py          # The risky crypto bot (own paper account, every 30 minutes, 24/7)
+├── crypto_strategy.py     # Its breakout rules, sizing and backtest
+├── crypto_config.json     # Its settings, including the 15-minute predictor's
+├── btc_predict.py         # 15-minute Bitcoin up/down prediction, scored as it goes
+├── install_crypto_schedule.sh  # launchd jobs for the crypto bot and the predictor
 ├── Dockerfile             # One image for the scheduler and the dashboard
 ├── docker-compose.yml     # Server deployment: scheduler + dashboard + data volume
 ├── docs/                  # README screenshots
@@ -395,7 +477,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (92 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the shape of Alpaca's data and the feed it's requested from, the earnings filter, the heartbeat, the backtester's fills and trailing stops, idle-cash funding, every safety rail, the dashboard API (including that other sites can't start a run), and the server scheduler's timing across time zones and daylight-saving changes. GitHub Actions runs it on every push.
+The suite (133 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the shape of Alpaca's data and the feed it's requested from, the earnings filter, the heartbeat, the backtester's fills and trailing stops, idle-cash funding, every safety rail, the dashboard API (including that other sites can't start a run), the server scheduler's timing across time zones and daylight-saving changes, the crypto bot's orders, safety rails and half-hour schedule against a fake account, and the 15-minute predictor's no-look-ahead guarantee. GitHub Actions runs it on every push.
 
 ### View performance analytics
 
@@ -428,6 +510,12 @@ Prints a full performance report to the terminal and generates `performance.html
 - **Did it run?** Last run and its outcome, missed trading days, the next scheduled run (read from the installed launchd job), and whether the heartbeat monitor and Discord alerts are set up, plus the log of recent runs grouped by run
 - **Banners** for anything that needs action: a halt, a position with no stop, missed runs, or a missing schedule
 - **Preview run** (a dry run that shows what the bot would do right now) and **Run now** (asks for confirmation first)
+
+**Crypto page** (`/crypto`, or the Stocks / Crypto switch in the header):
+- **Bitcoin, next 15 minutes:** the current up/down call with its probability, a countdown to the window's close, whether BTC is up or down within the window right now, accuracy over 24 hours, 7 days and all time, and a strip of recent calls marked right or wrong. Calls are recorded while the page is open or the 15-minute job is installed, and never twice for the same window.
+- **The crypto bot's account:** its slice value against the $10,000 budget, the 24-hour loss and drawdown limits as meters, positions with their stop-limit orders at Alpaca, and recent runs. Before its keys are in `.env`, this panel shows the setup steps instead.
+- **Coins:** for each coin, how far it is from a 20-day breakout, whether the uptrend checks pass, the distance to its exit line, and how wide its stop would be. These need no keys.
+- **Preview run** (dry run) and **Run now** (only once the crypto bot has its own keys)
 
 Light and dark mode follow the system setting. The server only answers requests addressed to `localhost`, and only its own page can start a run (a JSON POST checked against the page's origin), so another website open in your browser can't read the account or trigger orders.
 

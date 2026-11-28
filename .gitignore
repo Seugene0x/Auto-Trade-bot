@@ -13,3 +13,4 @@ backtest_trades.csv
 HALT
 .trader.lock
 !static/*.html
+crypto_data/

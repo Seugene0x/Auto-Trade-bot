@@ -36,4 +36,4 @@ jobs:
 
       # Every entry point must import inside the image (importing needs no API keys)
       - name: Smoke test
-        run: docker run --rm trading-bot python -c "import trader, dashboard, scheduler; print('ok')"
+        run: docker run --rm trading-bot python -c "import trader, dashboard, scheduler, crypto_bot, btc_predict; print('ok')"

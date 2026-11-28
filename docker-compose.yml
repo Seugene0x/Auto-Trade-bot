@@ -1,6 +1,8 @@
 # Run the bot on an always-on server:   docker compose up -d --build
 #
 #   scheduler  runs trader.py every weekday at schedule_time (New York time)
+#   crypto     runs crypto_bot.py at :05 and :35 past every hour (its own paper account)
+#   btc15m     predicts Bitcoin's next 15 minutes, every 15 minutes (no trading)
 #   dashboard  serves the dashboard on the server's own 127.0.0.1:5001;
 #              open it from your laptop through an SSH tunnel (see README)
 #
@@ -19,6 +21,17 @@ services:
   scheduler:
     <<: *bot
     command: ["python", "scheduler.py"]
+
+  crypto:
+    # The risky crypto bot: every 30 minutes, 24/7, on its own paper account
+    # (needs CRYPTO_ALPACA_API_KEY / CRYPTO_ALPACA_SECRET_KEY in .env)
+    <<: *bot
+    command: ["python", "crypto_bot.py", "--loop"]
+
+  btc15m:
+    # 15-minute Bitcoin up/down prediction, scored as it goes (predicts only, never trades)
+    <<: *bot
+    command: ["python", "btc_predict.py", "--loop"]
 
   dashboard:
     <<: *bot

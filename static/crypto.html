@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crypto Bot</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.5 12l4-4.5 3 3 6-7' fill='none' stroke='%23eb6834' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/dashboard.css">
+<link rel="stylesheet" href="/static/crypto.css">
+<script src="/static/crypto.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>Trading bot</h1>
+    <nav class="nav" aria-label="Bots"><a href="/">Stocks</a><a href="/crypto" aria-current="page">Crypto</a></nav>
+    <span class="pill">CRYPTO · PAPER</span>
+    <span class="market"><span class="dot dot-open" aria-hidden="true"></span>Crypto trades 24/7</span>
+  </div>
+  <div class="actions">
+    <span class="updated" id="updated" aria-live="polite">Loading…</span>
+    <button type="button" class="btn" id="preview-btn" title="Runs crypto_bot.py --dry-run: shows what it would do, places no orders">Preview run</button>
+    <button type="button" class="btn btn-primary" id="run-btn">Run now</button>
+  </div>
+</header>
+
+<main class="page" id="page">
+  <div class="alerts" id="alerts"></div>
+
+  <div class="row row-chart">
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Bitcoin, next 15 minutes</h2>
+          <p class="sub">Will BTC end this window higher than it started? It's the question behind the "BTC Up or Down – 15 minutes" prediction markets. It predicts only and never trades.</p>
+        </div>
+      </div>
+      <div id="prediction"><p class="empty">Loading the model…</p></div>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>Crypto bot account</h2></div>
+      <div id="account"><p class="empty">Loading…</p></div>
+    </section>
+  </div>
+
+  <section class="card" id="positions-card" hidden>
+    <div class="card-head"><div><h2>Positions</h2><p class="sub" id="positions-sub"></p></div></div>
+    <div class="table-wrap" id="positions"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div><h2>Coins</h2><p class="sub" id="signals-sub">How close each coin is to a buy</p></div></div>
+    <div class="table-wrap" id="signals"><p class="empty">Loading hourly bars for 8 coins…</p></div>
+  </section>
+
+  <div class="row row-even">
+    <section class="card">
+      <div class="card-head"><div><h2>Recent 15-minute calls</h2><p class="sub">Scored once each window closes</p></div></div>
+      <div class="table-wrap" id="calls"></div>
+    </section>
+    <section class="card">
+      <div class="card-head"><div><h2>Recent runs</h2><p class="sub">From crypto_data/crypto.log</p></div></div>
+      <div id="runs"></div>
+    </section>
+  </div>
+</main>
+
+<dialog id="run-dialog" aria-labelledby="run-title">
+  <div class="dialog-head">
+    <h2 id="run-title">Run</h2>
+    <button type="button" class="link-btn" id="run-close">Close</button>
+  </div>
+  <pre id="run-output"></pre>
+</dialog>
+</body>
+</html>

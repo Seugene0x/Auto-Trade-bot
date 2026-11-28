@@ -488,6 +488,11 @@ def api_run():
     return jsonify({'ok': result.returncode == 0, 'dry': dry, 'output': output})
 
 
+import crypto_dashboard   # noqa: E402  the /crypto page, sharing this app's cache and guards
+crypto_dashboard.register(app, cached=cached, num=num, parse_log_line=parse_log_line,
+                          recent_runs=recent_runs, from_own_page=from_own_page)
+
+
 if __name__ == '__main__':
     url = f'http://localhost:{PORT}'
     if HOST == '127.0.0.1':   # on a desktop, not in a container

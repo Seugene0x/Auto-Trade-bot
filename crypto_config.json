@@ -1,0 +1,38 @@
+{
+  "budget_usd": 10000,
+  "symbols": ["BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD", "DOGE/USD", "AVAX/USD", "LINK/USD", "LTC/USD"],
+
+  "breakout_hours": 480,
+  "exit_hours": 240,
+  "ema_fast_hours": 480,
+  "ema_slow_hours": 1200,
+  "atr_hours": 168,
+  "atr_stop_multiple": 16,
+
+  "risk_per_trade_pct": 2.0,
+  "max_position_pct": 35,
+  "max_open_risk_pct": 8,
+  "max_positions": 4,
+  "max_new_per_run": 2,
+  "max_entries_per_day": 6,
+  "min_order_usd": 10,
+  "stop_limit_gap_pct": 2.0,
+
+  "safety": {
+    "max_daily_loss_pct": 10,
+    "max_drawdown_pct": 30,
+    "max_price_deviation_pct": 3,
+    "max_bar_age_hours": 2
+  },
+
+  "run_minutes": [5, 35],
+  "fee_pct": 0.25,
+  "slippage_pct": 0.05,
+
+  "btc_15m": {
+    "product": "BTC-USD",
+    "train_days": 90,
+    "l2": 10.0,
+    "confident_pct": 55
+  }
+}
