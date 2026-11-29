@@ -13,7 +13,7 @@
   "max_positions": 11,
   "rsi_oversold": 35,
   "rsi_overbought": 70,
-  "signal_lookback_days": 3,
+  "signal_lookback_days": 5,
   "earnings_blackout_days": 5,
   "starting_capital": 100000,
 

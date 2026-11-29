@@ -47,17 +47,17 @@ Signals are calculated on the **last completed daily bar** (yesterday's close) a
 
 **Buy signal — either rule:**
 - **RSI dip-buy** — all four must be true:
-  - RSI was below the oversold threshold (default 35) at some point in the last 3 days
+  - RSI was below the oversold threshold (default 35) at some point in the last 5 days
   - MACD histogram is rising (momentum turning up)
   - Volume above its 20-day average
   - Price above the 200-day SMA (uptrend filter)
-- **Golden cross** — SMA 50 crossed above SMA 200 on above-average volume within the last 3 days (and is still above)
+- **Golden cross** — SMA 50 crossed above SMA 200 on above-average volume within the last 5 days (and is still above)
 
 **Sell signal — either rule:**
 - RSI above the overbought threshold (default 70) AND MACD below its signal line
-- Death cross — SMA 50 crossed below SMA 200 within the last 3 days (and is still below)
+- Death cross — SMA 50 crossed below SMA 200 within the last 5 days (and is still below)
 
-The 3-day window (`signal_lookback_days`) means a single missed run doesn't lose a one-day crossover event. A buy is never placed while a sell signal is active.
+The 5-day window (`signal_lookback_days`) means a missed run or two doesn't lose a one-day event. It was 3 days until Nov 2026; 5 days added about 2 trades a year and matched or beat 3 days on return in each 5-year test period, with similar drawdowns. A buy is never placed while a sell signal is active.
 
 **Earnings filter:** a buy signal is skipped if the company reports earnings within the next 5 trading days (`earnings_blackout_days`; `0` turns it off). An earnings gap jumps straight past a trailing stop, and a brand-new position has no profit cushion to absorb it. Dates come from Yahoo Finance. Funds have no earnings and are never blocked, and if the date can't be fetched the buy goes ahead with a warning in the log. This is the one live rule the backtest doesn't model: Yahoo's historical earnings dates need an extra scraping dependency, and only 6 of the 11 watchlist tickers are individual stocks.
 
@@ -89,16 +89,18 @@ Annual return (CAGR) / worst drawdown:
 
 | Setup | 2011–15 | 2016–20 | 2021–26 |
 |---|---|---|---|
-| Watchlist, idle cash in **BIL** (default) | +2.0% / -5.3% | +2.6% / -9.8% | +7.6% / -5.5% |
+| Watchlist, idle cash in **BIL** (default) | +2.4% / -4.5% | +3.1% / -10.2% | +8.1% / -5.5% |
 | Watchlist, idle cash in IVV | +12.8% / -18.3% | +15.9% / -34.0% | +15.5% / -25.2% |
 | Watchlist, cash left idle (old behaviour) | +2.2% / -5.2% | +2.0% / -9.9% | +5.2% / -8.3% |
 | Sector ETFs, idle cash in BIL | +3.1% / -4.6% | +2.0% / -8.0% | +6.6% / -5.2% |
 | Sector ETFs, idle cash in IVV | +12.5% / -17.4% | +15.1% / -30.8% | +13.7% / -21.5% |
 | **SPY buy & hold** | +12.2% / -18.6% | +15.5% / -33.7% | +13.4% / -24.5% |
 
+The default row uses the current 5-day dip window. The other rows were run with the earlier 3-day window, under which the default setup scored +2.0% / -5.3%, +2.6% / -9.8% and +7.6% / -5.5%.
+
 **What the tests show:**
 - **The signals don't beat the market on their own.** On the unbiased sector ETFs, the IVV version tracks SPY to within about ±0.5% a year. The watchlist does slightly better, but it was assembled knowing that NVDA and AMD went on to soar, so part of that is hindsight.
-- **BIL keeps the low-risk profile and adds interest.** Drawdowns stay under 10%. It helps most when interest rates are high (2021–26) and adds nothing when rates are near zero (2011–15).
+- **BIL keeps the low-risk profile and adds interest.** Drawdowns stay around 10% or less. It helps most when interest rates are high (2021–26) and adds nothing when rates are near zero (2011–15).
 - **ATR stops (`risk_model: "atr"`) lowered returns in all 18 comparisons** against the fixed 7% stop, while usually shrinking drawdowns. It's available but off by default.
 
 Reproduce or extend these with:
@@ -120,8 +122,8 @@ Annual return (CAGR) / worst drawdown:
 
 | Setup | 2011–15 | 2016–20 | 2021–26 | 2011–26 |
 |---|---|---|---|---|
-| Current bot, watchlist + BIL | +2.0% / -5.3% | +2.6% / -9.8% | +7.6% / -5.5% | +4.1% / -9.8% |
-| Current bot, sector ETFs + BIL | +3.1% / -4.6% | +2.0% / -8.0% | +6.6% / -5.2% | +4.1% / -8.0% |
+| Current bot, watchlist + BIL | +2.4% / -4.5% | +3.1% / -10.2% | +8.1% / -5.5% | +4.6% / -10.3% |
+| Bot with the 3-day window, sector ETFs + BIL | +3.1% / -4.6% | +2.0% / -8.0% | +6.6% / -5.2% | +4.1% / -8.0% |
 | Trend filter | +9.0% / -17.3% | +9.0% / -22.5% | +6.8% / -25.1% | +8.0% / -25.1% |
 | Asset-class momentum | +5.1% / -21.5% | +1.8% / -22.2% | +9.4% / -29.7% | +5.7% / -29.7% |
 | **SPY buy & hold** | +12.2% / -18.6% | +15.5% / -33.7% | +12.7% / -24.5% | +13.2% / -33.7% |
@@ -339,7 +341,7 @@ Edit `config.json` to customize the strategy:
   "max_positions": 11,
   "rsi_oversold": 35,
   "rsi_overbought": 70,
-  "signal_lookback_days": 3,
+  "signal_lookback_days": 5,
   "earnings_blackout_days": 5,
   "starting_capital": 100000,
 
