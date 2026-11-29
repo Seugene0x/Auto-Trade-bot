@@ -87,6 +87,18 @@ def test_run_needs_a_json_post_from_the_dashboard_itself(api, monkeypatch):
     assert calls[-1][-1] == '--dry-run'
 
 
+def test_your_tailscale_name_is_served_and_can_start_a_preview(api, monkeypatch):
+    calls = []
+    monkeypatch.setattr(dashboard.subprocess, 'run',
+                        lambda cmd, **kw: calls.append(cmd) or NS(returncode=0, stdout='ok', stderr=''))
+    monkeypatch.setattr(dashboard, 'LOCAL_HOSTS', dashboard.LOCAL_HOSTS | {'my-mac.tail1234.ts.net'})
+    mac = {'Host': 'my-mac.tail1234.ts.net'}                                  # as `tailscale serve` forwards it
+    assert api.api.get('/', headers=mac).status_code == 200
+    assert api.api.get('/', headers={'Host': 'other-mac.tail1234.ts.net'}).status_code == 403
+    res = api.api.post('/api/run', json={}, headers={**mac, 'Origin': 'https://my-mac.tail1234.ts.net'})
+    assert res.status_code == 200 and calls
+
+
 # --- Signals, schedule and run history ----------------------------------------------
 
 def test_signal_row_shows_how_close_a_ticker_is_to_a_buy():

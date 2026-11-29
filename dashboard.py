@@ -6,7 +6,8 @@ run happen. Every number comes from the functions the bot itself trades with
 (trader.signal_frame, safety.loss_metrics, trader.earnings_blackout), so the
 dashboard can't disagree with what the bot would do.
 
-It only answers requests addressed to localhost, and only starts a run when asked
+It only answers requests addressed to localhost (or your Tailscale name, if
+DASHBOARD_TAILNET_HOST is set), and only starts a run when asked
 by its own page, so another website open in the browser can't read the account
 or trigger orders.
 """
@@ -39,7 +40,9 @@ from strategy import (MARKET_TZ, REASON_LABELS, get_alpaca_data, next_earnings_d
 # Docker sets DASHBOARD_HOST=0.0.0.0 inside the container; compose still only
 # publishes the port on the server's own 127.0.0.1 (reach it over an SSH tunnel).
 HOST, PORT     = os.getenv('DASHBOARD_HOST', '127.0.0.1'), 5001
-LOCAL_HOSTS    = {'127.0.0.1', 'localhost', '::1'}
+# Your Mac's Tailscale name (my-mac.tail1234.ts.net) when `tailscale serve` shares the dashboard
+TAILNET_HOST   = os.getenv('DASHBOARD_TAILNET_HOST', '').strip().lower()
+LOCAL_HOSTS    = {'127.0.0.1', 'localhost', '::1'} | ({TAILNET_HOST} if TAILNET_HOST else set())
 BENCHMARK      = 'SPY'
 SCHEDULE_PLIST = os.path.expanduser('~/Library/LaunchAgents/com.tradingbot.daily.plist')
 SPARK_DAYS     = 60
