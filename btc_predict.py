@@ -7,7 +7,8 @@ At the start of each window it fits a small logistic-regression model on the las
 `train_days` of Coinbase 15-minute candles and predicts P(up) for the window that just
 opened. Every prediction is saved and scored once the window closes, so the running
 accuracy is always on record. It places no trades anywhere: confident calls get a pretend
-bet from a paper bankroll, settled like those markets (a share pays $1 if the call is right).
+bet from a paper bankroll, priced at Kalshi's live odds for that window (KXBTC15M) plus its
+taker fee, and settled by Kalshi's own result (a contract pays $1 if the call is right).
 
 Why Coinbase candles: those markets settle on an index price (CF Benchmarks' BRTI),
 which Coinbase feeds into; Alpaca's own BTC trades are too thin for 15-minute candles.
@@ -50,8 +51,12 @@ FILES_DIR   = os.path.join(DATA_DIR, 'crypto_data')
 CANDLES_CSV = os.path.join(FILES_DIR, 'btc_15m_candles.csv')
 PREDICTIONS = os.path.join(FILES_DIR, 'btc_15m_predictions.csv')
 PRED_FIELDS = ['window_start', 'window_end', 'p_up', 'call', 'start_price', 'end_price', 'outcome', 'correct',
-               'stake', 'price', 'pnl']
+               'stake', 'price', 'pnl', 'fee', 'kalshi']
 COINBASE    = 'https://api.exchange.coinbase.com/products/{product}/candles'
+KALSHI      = 'https://api.elections.kalshi.com/trade-api/v2'   # public market data, no key
+KALSHI_SERIES = 'KXBTC15M'
+KALSHI_FEE  = 0.07     # taker fee: round_up(0.07 × contracts × P × (1 − P)); KXBTC15M's multiplier is 1
+BET_DEADLINE = timedelta(minutes=2)   # later, the market already knows part of the move and the model doesn't
 FEATURES    = ['r1', 'r2', 'r4', 'r16', 'r96', 'vol_ratio', 'rsi', 'ema_gap', 'range_pos',
                'hour_sin', 'hour_cos', 'weekend']
 DRY_RUN = False
@@ -205,38 +210,83 @@ def write_predictions(rows):
 
 
 def score(rows, candles):
-    """Fill in what happened for every finished window (UP if it closed above its open)."""
+    """Fill in what happened for every finished window (UP if it closed above its open), and
+    settle its bet: by Kalshi's result once Kalshi has one, or for older fixed-price bets, by
+    the same Coinbase outcome."""
     for r in rows:
-        if r.get('outcome'):
-            continue
         ts = pd.Timestamp(r['window_start'])
-        if ts in candles.index:
+        if not r.get('outcome') and ts in candles.index:
             bar = candles.loc[ts]
             r['end_price'] = f"{bar['Close']:.2f}"
             r['outcome'] = 'UP' if bar['Close'] > bar['Open'] else 'DOWN'
             r['correct'] = str(r['call'] == r['outcome'])
-            if r.get('stake'):                          # stake buys stake/price shares, each pays $1 if right
-                stake = float(r['stake'])
-                r['pnl'] = f"{stake / float(r['price']) - stake if r['correct'] == 'True' else -stake:.2f}"
+        if r.get('stake') and not r.get('pnl') and r.get('outcome'):     # window over
+            won = kalshi_won(r) if r.get('kalshi') else r['correct'] == 'True'
+            if won is not None:                         # stake buys stake/price contracts, each pays $1 if right
+                stake, fee = float(r['stake']), float(r.get('fee') or 0)
+                r['pnl'] = f"{(stake / float(r['price']) if won else 0) - stake - fee:.2f}"
     return rows
+
+
+# --- Kalshi (prices and results for the paper bets) -----------------------------------------
+
+def kalshi_get(path, **params):
+    r = requests.get(KALSHI + path, params=params, timeout=10, headers={'User-Agent': 'trading-bot-btc-15m/1.0'})
+    r.raise_for_status()
+    return r.json()
+
+
+def kalshi_quote(window_start, up):
+    """(ticker, ask) to buy the side we're betting on in this window's Kalshi market. Kalshi
+    opens each market 10-20 s into its window, so wait up to 30 s for it to appear."""
+    end = window_start + WINDOW
+    for attempt in range(7):
+        if attempt:
+            time.sleep(5)
+        market = next((m for m in kalshi_get('/markets', series_ticker=KALSHI_SERIES, status='open')['markets']
+                       if pd.Timestamp(m['close_time']) == end and m.get('status') == 'active'), None)
+        if market:
+            return market['ticker'], float(market['yes_ask_dollars' if up else 'no_ask_dollars'])
+    raise LookupError(f'Kalshi has no open market closing at {end:%H:%M} UTC')
+
+
+def kalshi_won(r):
+    """Whether the bet won, once Kalshi has settled its market; None until then."""
+    try:
+        result = kalshi_get(f"/markets/{r['kalshi']}")['market'].get('result')
+    except (requests.RequestException, KeyError, ValueError) as e:
+        log.warning(f"Kalshi result for {r['kalshi']} unavailable, retrying next run: {e}")
+        return None
+    # shortcut: a voided market (result not yes/no) stays riding; settle it by hand if Kalshi ever voids one
+    return (result == 'yes') == (r['call'] == 'UP') if result in ('yes', 'no') else None
 
 
 # --- Paper bets ---------------------------------------------------------------------------
 
 def bankroll(rows):
-    """Paper money free to bet: the start, plus settled wins and losses, less stakes still riding."""
+    """Paper money free to bet: the start, plus settled wins and losses, less stakes and fees still riding."""
     settled = sum(float(r['pnl']) for r in rows if r.get('pnl'))
-    riding = sum(float(r['stake']) for r in rows if r.get('stake') and not r.get('pnl'))
+    riding = sum(float(r['stake']) + float(r.get('fee') or 0) for r in rows if r.get('stake') and not r.get('pnl'))
     return CFG['bankroll_usd'] + settled - riding
 
 
-def bet_for(rows, p_up):
-    """The paper bet on a new call: a fixed stake when the model is confident and can afford it."""
-    if max(p_up, 1 - p_up) * 100 < CFG['confident_pct'] or bankroll(rows) < CFG['bet_usd']:
+def bet_for(rows, p_up, window_start, now):
+    """The paper bet on a new call: up to `bet_usd` of whole Kalshi contracts at the live ask, plus
+    Kalshi's taker fee, when the model is confident, the window has just opened and the bankroll
+    covers it. No Kalshi price, no bet: a made-up price would make the P&L meaningless."""
+    if max(p_up, 1 - p_up) * 100 < CFG['confident_pct'] or now - window_start > BET_DEADLINE:
         return {}
-    # shortcut: a fixed share price (bet_price, a coin flip plus spread and fees), not the market's
-    # live odds. Read the real Polymarket/Kalshi price before trusting the P&L.
-    return {'stake': f"{CFG['bet_usd']:.2f}", 'price': f"{CFG['bet_price']:.2f}"}
+    try:
+        ticker, ask = kalshi_quote(window_start, p_up >= 0.5)
+    except (requests.RequestException, LookupError, TypeError, ValueError) as e:
+        log.warning(f"No paper bet: no Kalshi price for the window at {window_start:%H:%M} UTC ({e!r})")
+        return {}
+    contracts = math.floor(CFG['bet_usd'] / ask) if 0 < ask < 1 else 0
+    stake = contracts * ask
+    fee = math.ceil(round(KALSHI_FEE * contracts * ask * (1 - ask) * 100, 6)) / 100
+    if not contracts or stake + fee > bankroll(rows):
+        return {}
+    return {'stake': f'{stake:.2f}', 'price': f'{ask:.4f}', 'fee': f'{fee:.2f}', 'kalshi': ticker}
 
 
 def bet_summary(rows):
@@ -281,7 +331,7 @@ def update(now=None):
             pred = predict_window(candles, window)
             current = {'window_start': window.isoformat(), 'window_end': pred['window_end'].isoformat(),
                        'p_up': f"{pred['p_up']:.4f}", 'call': pred['call'],
-                       'start_price': f"{pred['start_price']:.2f}", **bet_for(rows, pred['p_up'])}
+                       'start_price': f"{pred['start_price']:.2f}", **bet_for(rows, pred['p_up'], window, now)}
             rows.append(current)
         write_predictions(rows)          # never trim: the bankroll and all-time stats sum every row
     return {'window': window, 'current': current, 'rows': rows, 'ready': ready,
@@ -304,7 +354,8 @@ def run_once(now=None):
     print(f"BTC {window:%H:%M}-{window + WINDOW:%H:%M} UTC: {cur['call']} (P(up) {p * 100:.1f}%, "
           f"confidence {abs(p - 0.5) * 200:.0f}%) | start ${float(cur['start_price']):,.2f}")
     if cur.get('stake'):
-        print(f"Paper bet: ${float(cur['stake']):,.2f} on {cur['call']} at {float(cur['price']) * 100:.0f}¢ a share")
+        print(f"Paper bet: ${float(cur['stake']):,.2f} on {cur['call']} at {float(cur['price']) * 100:.1f}¢ a contract"
+              + (f" + ${float(cur['fee']):.2f} fee ({cur['kalshi']})" if cur.get('kalshi') else ''))
     day = accuracy(result['rows'], (now - timedelta(days=1)).isoformat())
     if day:
         print(f"Last 24 h: {day['accuracy']:.1f}% right over {day['n']} windows (a coin flip is 50%)")

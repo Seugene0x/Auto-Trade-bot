@@ -59,6 +59,7 @@ def test_each_window_is_called_once_and_only_after_its_last_candle(api, monkeypa
     window = df.index[-1] + bp.WINDOW                                    # the window that just opened
     now = window.to_pydatetime() + timedelta(seconds=30)
     monkeypatch.setattr(bp, 'fetch_candles', lambda start, end: df)
+    monkeypatch.setattr(bp, 'kalshi_get', lambda path, **p: {'markets': []})   # no network in tests
     first = bp.update(now)
     second = bp.update(now + timedelta(minutes=5))                       # same window, later poll
     assert first['current']['window_start'] == window.isoformat() == second['current']['window_start']
