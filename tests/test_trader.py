@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 import pandas as pd
 import pytest
 import requests
+from alpaca.common.exceptions import APIError
 from alpaca.trading.enums import OrderSide, OrderStatus, OrderType
 
 import common
@@ -35,6 +36,19 @@ def test_sell_cancels_the_stop_first(env):
     c = env.run(FakeClient({'MSFT': 15}, orders=[msft_stop()]), sell={'MSFT'})
     assert c.log.index(('cancel', 'MSFT')) < c.log.index(('sell', 'MSFT', 15))
     assert 'MSFT' not in c.positions
+
+
+def test_a_failed_position_check_restores_the_stop_and_keeps_the_slot(env, monkeypatch):
+    env.history([(str(env.last_session()), 100_000)])
+    c = FakeClient({'NVDA': 70, 'MSFT': 15, 'META': 10, 'GOOGL': 10}, orders=[msft_stop()], cash=50_000)
+
+    def forbidden(symbol):                       # not a 404: the position may well still be open
+        raise APIError('forbidden', requests.HTTPError(response=NS(status_code=403)))
+
+    monkeypatch.setattr(c, 'get_open_position', forbidden)
+    env.run(c, sell={'MSFT'}, buy={'SOXX'})
+    assert ('sell', 'MSFT', 15) not in c.log and 'MSFT' in c.protected()   # stop put back
+    assert 'SOXX' not in c.new_buys()            # the tech group is still 4 of 4
 
 
 def test_buys_are_funded_from_idle_cash_and_protected(env):

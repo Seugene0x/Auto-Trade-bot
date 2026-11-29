@@ -211,9 +211,7 @@ def api_run():
         abort(403)
     dry = (request.get_json(silent=True) or {}).get('dry', True) is not False
     cmd = [sys.executable, os.path.join(BASE_DIR, 'crypto_bot.py')] + (['--dry-run'] if dry else [])
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=BASE_DIR,
-                                env=dict(os.environ, LOG_TO_STDOUT='1'))
-    except subprocess.TimeoutExpired:
-        return jsonify({'ok': False, 'dry': dry, 'output': 'Still running after 5 minutes — check crypto_data/crypto.log'}), 504
+    # No timeout: killing a run mid-order can leave a coin without its stop (see dashboard.py)
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=BASE_DIR,
+                            env=dict(os.environ, LOG_TO_STDOUT='1'))
     return jsonify({'ok': result.returncode == 0, 'dry': dry, 'output': result.stdout + result.stderr})

@@ -277,7 +277,7 @@ function renderEquity(eq) {
     return;
   }
   $('equity-sub').textContent = `Since the first recorded run on ${fmtDay(eq.start, {year: 'numeric'})}. ` +
-    `The bot is recorded at each run (latest ${fmtDay(last(eq.portfolio).date)}); SPY uses daily closes.`;
+    `The bot is recorded at each run (latest ${fmtDay(last(eq.portfolio).date)}); SPY at its last close before each run.`;
   const series = equitySeries(eq);
   mount('equity-legend', series.map((s) => el('span', null, el('i', {class: 'key', style: {background: s.color}}), s.label)));
   renderEquityTable(eq);

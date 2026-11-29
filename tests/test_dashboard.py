@@ -1,5 +1,5 @@
 """Dashboard API: what it reports, and who it lets in."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace as NS
 
 import numpy as np
@@ -18,8 +18,10 @@ from test_strategy import dip_and_bounce
 def api(env, monkeypatch):
     """Flask test client over the fake Alpaca account, with no network calls."""
     dashboard._cache.clear()
-    monkeypatch.setattr(dashboard, 'benchmark_closes',
-                        lambda start: pd.Series([500.0, 510.0], index=pd.to_datetime([start, '2026-12-31'])))
+    # SPY closes the day before the first snapshot, mid-way, and after the last one (which must not count)
+    monkeypatch.setattr(dashboard, 'benchmark_closes', lambda start: pd.Series(
+        [500.0, 510.0, 999.0], index=pd.to_datetime([start - timedelta(days=1), start + timedelta(days=1),
+                                                      env.last_session() + timedelta(days=1)])))
     monkeypatch.setattr(dashboard, 'schedule_slots', lambda: [(d, 10, 0) for d in range(1, 6)])
     monkeypatch.setattr(dashboard, 'docker_schedule', lambda: None)
     monkeypatch.setattr(dashboard, 'log_lines', lambda: [])
@@ -52,7 +54,7 @@ def test_overview_reports_stops_limits_and_allocation(api, monkeypatch):
     assert d['risk']['drawdown']['pct'] == round((pv / 30_000 - 1) * 100, 2)  # same math as the breaker
     assert d['allocation'] == {'invested': 70 * PRICES['NVDA'] + 10 * PRICES['MSFT'],
                                'parked': 100 * PRICES['BIL'], 'cash': 1_000}
-    assert d['equity']['benchmark'][-1]['return_pct'] == 2.0                  # SPY 500 -> 510
+    assert [p['return_pct'] for p in d['equity']['benchmark']] == [0.0, 2.0]   # SPY 500 -> 510, not 999
     assert d['schedule']['installed'] and d['schedule']['next_run']
 
 

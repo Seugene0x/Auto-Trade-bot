@@ -105,12 +105,12 @@ def credentials():
 
 def get_trading_client(key, secret):
     from alpaca.trading.client import TradingClient
-    return network.with_timeout(TradingClient(key, secret, paper=True))   # paper only, always
+    return network.safe_client(TradingClient(key, secret, paper=True))   # paper only, always
 
 
 def get_data_client(key=None, secret=None):
     from alpaca.data.historical import CryptoHistoricalDataClient
-    return network.with_timeout(CryptoHistoricalDataClient(key, secret))
+    return network.safe_client(CryptoHistoricalDataClient(key, secret))
 
 
 def check_account(account):

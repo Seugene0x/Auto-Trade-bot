@@ -276,7 +276,15 @@ def ensure_trailing_stops(client, positions, stops_by_symbol, signals, portfolio
         stops_by_symbol[ticker] = [place_trailing_stop(client, ticker, qty, plan)]
 
 
+def restore_stop(client, ticker, qty, sig, stops_by_symbol, why):
+    """The sell didn't happen: put the stop back. Returns None: the position is still held."""
+    log.error(f"{ticker}: {why} — restoring trailing stop")
+    plan = plan_position(CONFIG, 0, sig['price'], sig.get('atr'))
+    stops_by_symbol[ticker] = [place_trailing_stop(client, ticker, qty, plan)]
+
+
 def sell_position(client, ticker, positions, stops_by_symbol, sig):
+    """Sale proceeds, 0.0 if the stop already closed it, or None if the sell failed."""
     qty = int(float(positions[ticker].qty))
     log.info(f"SELL signal on {ticker} — exiting {qty} shares | {describe(sig['reasons'])}")
     if DRY_RUN:
@@ -288,17 +296,16 @@ def sell_position(client, ticker, positions, stops_by_symbol, sig):
     cancel_orders(client, cancelled)
     try:
         qty = int(float(client.get_open_position(ticker).qty))
-    except APIError:
-        log.info(f"{ticker}: position already closed (trailing stop filled first)")
-        return 0.0
+    except APIError as e:
+        if network.status_code(e) == 404:
+            log.info(f"{ticker}: position already closed (trailing stop filled first)")
+            return 0.0
+        return restore_stop(client, ticker, qty, sig, stops_by_symbol, f"couldn't check the position ({e})")
 
     try:
         order = market_order(client, ticker, OrderSide.SELL, qty)
     except APIError as e:
-        log.error(f"{ticker}: sell failed ({e}) — restoring trailing stop")
-        plan = plan_position(CONFIG, 0, sig['price'], sig.get('atr'))
-        stops_by_symbol[ticker] = [place_trailing_stop(client, ticker, qty, plan)]
-        return 0.0
+        return restore_stop(client, ticker, qty, sig, stops_by_symbol, f"sell failed ({e})")
     sold, px = fill_of(order, sig['price'])
     entry    = float(positions[ticker].avg_entry_price)
     notify('Sell order filled', {
@@ -561,8 +568,10 @@ def run():
     held = set(positions)
     for ticker, sig in signals.items():
         if ticker in positions and sig['sell']:
-            cash += sell_position(client, ticker, positions, stops_by_symbol, sig)
-            held.discard(ticker)
+            proceeds = sell_position(client, ticker, positions, stops_by_symbol, sig)
+            if proceeds is not None:            # a failed sell keeps its slot and group place
+                cash += proceeds
+                held.discard(ticker)
 
     # Buys happen only when not halted, and only on prices a second source confirms
     candidates = [t for t, s in signals.items() if s['buy'] and t not in held]

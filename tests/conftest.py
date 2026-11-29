@@ -9,6 +9,7 @@ from datetime import datetime, time as dtime, timedelta, timezone
 from types import SimpleNamespace as NS
 
 import pytest
+import requests
 from alpaca.common.exceptions import APIError
 from alpaca.trading.enums import OrderSide, OrderStatus, OrderType
 from alpaca.trading.requests import MarketOrderRequest, TrailingStopOrderRequest
@@ -80,7 +81,7 @@ class FakeClient:
 
     def get_open_position(self, s):
         if s not in self.positions:
-            raise APIError('position does not exist')
+            raise APIError('position does not exist', requests.HTTPError(response=NS(status_code=404)))
         return self._pos(s)
 
     # orders

@@ -43,7 +43,6 @@ LOCAL_HOSTS    = {'127.0.0.1', 'localhost', '::1'}
 BENCHMARK      = 'SPY'
 SCHEDULE_PLIST = os.path.expanduser('~/Library/LaunchAgents/com.tradingbot.daily.plist')
 SPARK_DAYS     = 60
-RUN_TIMEOUT    = 300
 
 app = Flask(__name__, static_folder=os.path.join(BASE_DIR, 'static'), static_url_path='/static')
 
@@ -276,16 +275,18 @@ def recent_runs(entries, n=6):
 # --- Performance --------------------------------------------------------------
 
 def benchmark_closes(start):
+    """SPY's completed daily closes from a week before `start` (so the first snapshot has one before it)."""
     df = get_alpaca_data(BENCHMARK, get_data_client(), days=(date.today() - start).days + 7)
     completed, _ = split_incomplete_bar(df)
-    closes = completed.loc[completed.index >= pd.Timestamp(start), 'Close']
-    if closes.empty:
-        raise ValueError(f'no {BENCHMARK} closes since {start}')
-    return closes
+    return completed['Close']
 
 
 def equity_curve(history):
-    """Portfolio snapshots and SPY on one scale: % return since the first snapshot."""
+    """Portfolio snapshots and SPY on one scale: % return since the first snapshot.
+
+    SPY is read on the same dates as the snapshots: its last close before each one (the
+    10:00 runs see the previous close), so both lines start and end on the same days.
+    """
     if not history:
         return {'start': None, 'portfolio': [], 'benchmark': [], 'benchmark_error': None}
     start, base = history[0]
@@ -295,9 +296,12 @@ def equity_curve(history):
     try:
         closes = cached(('benchmark', start, str(date.today())), 3600,
                         lambda: benchmark_closes(date.fromisoformat(start)))
-        first = closes.iloc[0]
-        benchmark = [{'date': str(ts.date()), 'return_pct': num((c / first - 1) * 100)}
-                     for ts, c in closes.items()]
+        before = [closes[closes.index < pd.Timestamp(d)] for d, _ in history]
+        if before[0].empty:
+            raise ValueError(f'no {BENCHMARK} close before {start}')
+        first = before[0].iloc[-1]
+        benchmark = [{'date': d, 'return_pct': num((b.iloc[-1] / first - 1) * 100)}
+                     for (d, _), b in zip(history, before)]
     except Exception as e:
         error = f'{type(e).__name__}: {e}'[:200]
     return {'start': start, 'portfolio': portfolio, 'benchmark': benchmark, 'benchmark_error': error}
@@ -469,11 +473,9 @@ def api_run():
     cmd = [sys.executable, os.path.join(BASE_DIR, 'trader.py')] + (['--dry-run'] if dry else [])
     log_path = os.path.join(DATA_DIR, 'trades.log')
     before = os.path.getsize(log_path) if os.path.exists(log_path) else 0
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=RUN_TIMEOUT, cwd=BASE_DIR)
-    except subprocess.TimeoutExpired:
-        return jsonify({'ok': False, 'dry': dry,
-                        'output': f'Still running after {RUN_TIMEOUT // 60} minutes — check trades.log'}), 504
+    # No timeout: killing a run can land between cancelling a stop and selling. Its own
+    # network timeouts and retry limit already bound how long it takes.
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=BASE_DIR)
     output = result.stdout + result.stderr
     if not dry:
         # A real run logs to trades.log only; show what it just wrote

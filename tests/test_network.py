@@ -5,6 +5,7 @@ import importlib
 import json
 import logging
 import socket
+import time
 from types import SimpleNamespace as NS
 
 import pytest
@@ -104,7 +105,7 @@ def test_a_stalled_connection_times_out_instead_of_hanging():
     # The OS accepts the connection but nothing ever answers: a stalled request.
     server = socket.create_server(('127.0.0.1', 0))
     url = f'http://127.0.0.1:{server.getsockname()[1]}'
-    client = network.with_timeout(TradingClient('key', 'secret', url_override=url), timeout=(1, 0.5))
+    client = network.safe_client(TradingClient('key', 'secret', url_override=url), timeout=(1, 0.5))
     try:
         with pytest.raises(requests.Timeout) as err:
             client.get_clock()
@@ -119,15 +120,37 @@ def test_a_stalled_connection_times_out_instead_of_hanging():
     lambda: importlib.import_module('crypto_bot').get_trading_client('key', 'secret'),
     lambda: importlib.import_module('crypto_bot').get_data_client('key', 'secret'),
 ])
-def test_every_alpaca_client_has_a_timeout(make_client, monkeypatch):
+def test_every_alpaca_client_times_out_and_never_resends(make_client, monkeypatch):
     monkeypatch.setenv('ALPACA_API_KEY', 'key')
     monkeypatch.setenv('ALPACA_SECRET_KEY', 'secret')
     sent = []
     monkeypatch.setattr(requests.Session, 'request', lambda self, method, url, **kw: sent.append(kw))
-    session = make_client()._session
-    session.request('GET', 'http://example.invalid')
-    session.request('GET', 'http://example.invalid', timeout=99)
+    client = make_client()
+    client._session.request('GET', 'http://example.invalid')
+    client._session.request('GET', 'http://example.invalid', timeout=99)
     assert [kw['timeout'] for kw in sent] == [network.TIMEOUT, 99]    # an explicit timeout still wins
+    assert client._retry == 0
+
+
+def test_an_order_answered_504_is_sent_once(monkeypatch):
+    """A 504 can arrive after Alpaca accepted the order: resending it would buy twice."""
+    from alpaca.trading.client import TradingClient
+    from alpaca.trading.enums import OrderSide, TimeInForce
+    from alpaca.trading.requests import MarketOrderRequest
+    calls = []
+
+    def gateway_timeout(self, method, url, **kw):
+        calls.append(method)
+        r = requests.Response()
+        r.status_code, r._content = 504, b'{"code": 1, "message": "gateway timeout"}'
+        return r
+
+    monkeypatch.setattr(requests.Session, 'request', gateway_timeout)
+    monkeypatch.setattr(time, 'sleep', lambda s: None)
+    client = network.safe_client(TradingClient('key', 'secret'))
+    with pytest.raises(APIError):
+        client.submit_order(MarketOrderRequest(symbol='NVDA', qty=1, side=OrderSide.BUY, time_in_force=TimeInForce.DAY))
+    assert calls == ['POST']
 
 
 @pytest.mark.parametrize('module, func, var', [

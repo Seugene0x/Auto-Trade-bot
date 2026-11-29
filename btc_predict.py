@@ -283,7 +283,7 @@ def update(now=None):
                        'p_up': f"{pred['p_up']:.4f}", 'call': pred['call'],
                        'start_price': f"{pred['start_price']:.2f}", **bet_for(rows, pred['p_up'])}
             rows.append(current)
-        write_predictions(rows[-20_000:])
+        write_predictions(rows)          # never trim: the bankroll and all-time stats sum every row
     return {'window': window, 'current': current, 'rows': rows, 'ready': ready,
             'last_close': float(candles['Close'].iloc[-1]) if len(candles) else None}
 

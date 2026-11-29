@@ -10,8 +10,9 @@ password, so anything logged about a failed request goes through describe() firs
 
 alpaca-py sends every request with no timeout, so a connection that stalls (Wi-Fi dropping
 mid-request, a socket left half-open by sleep) waits forever: the run never ends, and launchd
-skips every later run while it hangs. with_timeout() turns that stall into a Timeout error,
-which Retrying already rides out.
+skips every later run while it hangs. It also resends any request answered 429 or 504, orders
+included, and a 504 can come after Alpaca accepted the order. safe_client() fixes both: stalls
+become Timeout errors and nothing is resent behind our back; Retrying retries reads itself.
 """
 import time
 
@@ -59,12 +60,13 @@ def describe(exc):
     return f'{name} (HTTP {code})' if code else name
 
 
-def with_timeout(client, timeout=TIMEOUT):
-    """Give every request an Alpaca client sends a time limit (alpaca-py sets none).
+def safe_client(client, timeout=TIMEOUT):
+    """An Alpaca client whose requests time out and are never resent by alpaca-py itself.
 
     A timed-out read is retried by Retrying like any blip. A timed-out order is not: like
     any lost order reply it stops the run, and the next run re-syncs from Alpaca.
     """
+    client._retry = 0                    # alpaca-py would resend a 429/504'd order, buying twice
     session = client._session
     send = session.request
 
