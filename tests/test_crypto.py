@@ -270,6 +270,17 @@ def test_a_long_outage_stops_the_run_quietly_and_the_next_run_reports_it(bot):
     assert 'back online' in bot.alerts and 'offline' not in bot.state()
 
 
+def test_a_dry_run_never_blocks_a_real_run(bot):
+    def preview():
+        with cb.run_lock():                          # the scheduled real run starts mid-preview
+            pass
+
+    bot.monkeypatch.setattr(cb, 'setup_logging', lambda: None)
+    bot.monkeypatch.setattr(cb, 'DRY_RUN', True)
+    bot.monkeypatch.setattr(cb, 'run', preview)
+    assert cb.run_once() == 0 and bot.alerts == []
+
+
 def test_stop_trails_up_and_is_replaced_at_alpaca(bot):
     c = FakeCryptoClient(bot.prices, cash=7_000, positions={'BTC/USD': 0.05})
     c.add_stop('BTC/USD', 0.05, 58_500)

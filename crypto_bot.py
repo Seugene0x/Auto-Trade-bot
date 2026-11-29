@@ -33,7 +33,7 @@ import os
 import sys
 import time
 import traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_DOWN, Decimal
 
@@ -691,7 +691,8 @@ def run_once():
     if not log.handlers:
         setup_logging()
     try:
-        with run_lock():
+        # A dry run writes nothing, so it must not hold the lock and make a real run skip.
+        with nullcontext() if DRY_RUN else run_lock():
             heartbeat('start')
             try:
                 run()

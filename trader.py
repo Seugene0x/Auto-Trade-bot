@@ -8,6 +8,7 @@ import os
 import sys
 import time
 import traceback
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -766,7 +767,8 @@ if __name__ == '__main__':
 
     setup_logging()
     try:
-        with safety.run_lock():
+        # A dry run writes nothing, so it must not hold the lock and make a real run skip.
+        with nullcontext() if DRY_RUN else safety.run_lock():
             heartbeat('start')
             try:
                 run()
