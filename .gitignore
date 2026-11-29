@@ -1,7 +1,16 @@
+# Secrets: real values live only in .env (copy .env.example to start)
 .env
-venv/
-__pycache__/
-*.pyc
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs and trade data: runtime files, never committed
+logs/
+*.log
+*.log.*
+*.jsonl
+*.csv
 trades.log*
 launchd.log
 bot_state.json
@@ -9,8 +18,20 @@ bot_state.json.tmp
 stops.json
 portfolio_history.csv
 backtest_trades.csv
-*.html
+schedule.json
 HALT
 .trader.lock
-!static/*.html
 crypto_data/
+
+# Generated charts (the dashboard's own pages are kept)
+*.html
+!static/*.html
+
+# Local tooling
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store
+.claude/settings.local.json

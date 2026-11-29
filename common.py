@@ -23,6 +23,15 @@ def trading_mode():
     return mode
 
 
+def require_env(*names):
+    """Values of required .env settings, or one clear error naming every missing one."""
+    missing = [n for n in names if not os.getenv(n)]
+    if missing:
+        raise RuntimeError(f"{' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} not set. "
+                           f"Copy .env.example to .env and fill in your own values.")
+    return [os.getenv(n) for n in names]
+
+
 def _credentials():
     """Paper and live use separate keys, and live needs an explicit confirmation,
     so real money can't be traded by flipping one setting or pasting the wrong key."""
@@ -35,7 +44,8 @@ def _credentials():
             raise RuntimeError("trading_mode is 'live' but ALPACA_LIVE_API_KEY / "
                                "ALPACA_LIVE_SECRET_KEY are not set in .env")
         return key, secret, False
-    return os.getenv('ALPACA_API_KEY'), os.getenv('ALPACA_SECRET_KEY'), True
+    key, secret = require_env('ALPACA_API_KEY', 'ALPACA_SECRET_KEY')
+    return key, secret, True
 
 
 def get_client():

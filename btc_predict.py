@@ -23,6 +23,7 @@ import argparse
 import csv
 import fcntl
 import json
+import logging
 import math
 import os
 import sys
@@ -35,7 +36,10 @@ import pandas as pd
 import requests
 from ta.momentum import RSIIndicator
 
+import network
 from common import BASE_DIR, DATA_DIR
+
+log = logging.getLogger('btc15m')
 
 with open(os.path.join(BASE_DIR, 'crypto_config.json')) as f:
     CFG = json.load(f)['btc_15m']
@@ -261,7 +265,8 @@ def run_once(now=None):
     if now - window < timedelta(seconds=20):
         time.sleep(20 - (now - window).total_seconds())     # let Coinbase finish the last candle
         now = datetime.now(timezone.utc)
-    result = update(now)
+    # A scheduled run often starts as the Mac wakes, before Wi-Fi is back: ride that out
+    result = network.with_retries(lambda: update(now), log, 'BTC 15-minute update')
     cur = result['current']
     if cur is None:
         print(f"BTC {window:%H:%M} UTC: Coinbase hasn't published the last candle yet — try again shortly")

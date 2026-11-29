@@ -1,12 +1,14 @@
-import os
-from dotenv import load_dotenv
+import sys
+
 from alpaca.trading.client import TradingClient
 import yfinance as yf
 
-load_dotenv()
+from common import require_env   # loads .env
 
-api_key = os.getenv('ALPACA_API_KEY')
-secret_key = os.getenv('ALPACA_SECRET_KEY')
+try:
+    api_key, secret_key = require_env('ALPACA_API_KEY', 'ALPACA_SECRET_KEY')
+except RuntimeError as e:
+    sys.exit(str(e))
 
 # Connect to Alpaca PAPER trading
 client = TradingClient(api_key, secret_key, paper=True)

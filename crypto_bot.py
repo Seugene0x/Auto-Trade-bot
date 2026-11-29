@@ -41,6 +41,7 @@ import pandas as pd
 import requests
 
 import crypto_strategy as strat
+import network
 from common import BASE_DIR, DATA_DIR
 from safety import loss_metrics, read_history
 
@@ -206,7 +207,7 @@ def notify(title, fields, color=0x9B59B6):
     try:
         requests.post(url, json=embed, timeout=5).raise_for_status()
     except requests.RequestException as e:
-        log.warning(f"Discord notification '{title}' failed: {e}")
+        log.warning(f"Discord notification '{title}' failed: {network.describe(e)}")   # never the URL
 
 
 def heartbeat(status='success', message=''):
@@ -218,7 +219,7 @@ def heartbeat(status='success', message=''):
     try:
         requests.post(url.rstrip('/') + suffix, data=message[-10_000:].encode(), timeout=10).raise_for_status()
     except requests.RequestException as e:
-        log.warning(f"Heartbeat ping ({status}) failed: {e}")
+        log.warning(f"Heartbeat ping ({status}) failed: {network.describe(e)}")
 
 
 # --- Market data ------------------------------------------------------------------
@@ -462,7 +463,7 @@ def run():
     from alpaca.trading.enums import OrderSide
     now = datetime.now(timezone.utc)
     key, secret, borrowed = credentials()
-    client = get_trading_client(key, secret)
+    client = network.Retrying(get_trading_client(key, secret), log)     # reads retry, orders don't
     account = client.get_account()
     check_account(account)
     state = load_state()
@@ -471,6 +472,10 @@ def run():
         log.warning("No CRYPTO_ALPACA keys yet: this dry run reads the stock bot's paper account, read-only")
     else:
         ensure_separate_account(account, state)
+    if state.get('offline') and not DRY_RUN:
+        off = state.pop('offline')
+        log.warning(f"Back online: {off['skipped']} run(s) stopped for lack of a connection since {off['since']}")
+        notify('back online', {'Runs missed': off['skipped'], 'Offline since': off['since']}, color=0xd29922)
 
     # The bot's slice: whatever is above the budget at the first run stays untouched
     total_equity = float(account.equity)
@@ -500,7 +505,7 @@ def run():
     if halted:
         log.warning(f"HALTED ({halted}) — managing stops and exits only")
 
-    data_client = get_data_client(key, secret)
+    data_client = network.Retrying(get_data_client(key, secret), log)
     assets = tradable_assets(client)
     bars = load_bars(data_client, SYMBOLS, now - timedelta(hours=HISTORY_HOURS), now)
     rows = latest_signals(bars)
@@ -571,7 +576,7 @@ def run():
         try:
             ref = reference_price(sym)
         except Exception as e:
-            log.error(f"{sym}: no Coinbase price to check Alpaca's ({e}) — skipping")
+            log.error(f"{sym}: no Coinbase price to check Alpaca's ({network.describe(e)}) — skipping")
             retry.add(sym)
             continue
         if price is None or abs(price - ref) / ref * 100 > SAFETY['max_price_deviation_pct']:
@@ -669,15 +674,39 @@ def status():
         print(f"Position:    {sym} entry ${p['entry']:,.6g}, stop ${p['stop']:,.6g}")
 
 
+class Offline(Exception):
+    """The network stayed down through every retry: the run stops, but it isn't a crash."""
+
+
+def record_offline():
+    """Count a run lost to the network. Its own alert can't get out (no connection),
+    so the next run that gets through sends a 'back online' alert with the count."""
+    state = load_state()
+    off = state.setdefault('offline', {'since': datetime.now().strftime('%b %d %I:%M %p'), 'skipped': 0})
+    off['skipped'] += 1
+    save_state(state)
+
+
 def run_once():
     if not log.handlers:
         setup_logging()
     try:
         with run_lock():
             heartbeat('start')
-            run()
+            try:
+                run()
+            except Exception as e:
+                if not network.is_transient(e):
+                    raise
+                record_offline()
+                raise Offline(network.describe(e)) from None
         heartbeat('success')
         return 0
+    except Offline as e:
+        log.error(f"No connection even after retrying ({e}). This run stopped; the next one tries again "
+                  f"and re-syncs with Alpaca.")
+        heartbeat('fail', f'stopped, no connection: {e}')
+        return 1
     except SafetyError as e:
         log.error(f"SAFETY: {e}")
         notify('refused to run', {'Reason': str(e)[:200]}, color=0xf85149)
@@ -685,7 +714,8 @@ def run_once():
         return 1
     except Exception as e:
         log.exception('Crypto bot crashed')
-        notify('crashed', {'Error': str(e)[:200], 'Action': 'check crypto_data/crypto.log'}, color=0xf85149)
+        reason = network.describe(e) if isinstance(e, requests.RequestException) else str(e)[:200]
+        notify('crashed', {'Error': reason, 'Action': 'check crypto_data/crypto.log'}, color=0xf85149)
         heartbeat('fail', traceback.format_exc())
         return 1
 

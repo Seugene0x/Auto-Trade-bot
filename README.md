@@ -251,6 +251,7 @@ trading-bot/
 ├── trader.py              # Main bot — runs daily, places orders, manages broker-side stops
 ├── strategy.py            # Signal generation — RSI, SMA, MACD, volume (shared by everything)
 ├── common.py              # Shared config loading, Alpaca client, position-group and stop helpers
+├── network.py             # Retries through network blips; error text without URLs (both bots)
 ├── safety.py              # Safety rails: account lock, halt switch, circuit breaker, data checks
 ├── backtest.py            # Portfolio backtest using the live rules, with Plotly chart output
 ├── dashboard.py           # Flask web dashboard (JSON API + local-only guards)
@@ -272,6 +273,7 @@ trading-bot/
 ├── requirements.txt       # Pinned runtime dependencies (requirements-dev.txt adds pytest)
 ├── .github/workflows/     # CI: runs the test suite on every push and pull request
 ├── .env                   # API keys (never committed)
+├── .env.example           # Every setting with placeholders: copy it to .env
 └── .gitignore
 ```
 
@@ -304,19 +306,20 @@ pip install -r requirements.txt        # or requirements-dev.txt to also run the
 
 ### Configuration
 
-Create a `.env` file in the root folder:
+Copy the template and fill in your own values. `.env` is in `.gitignore` and must never be committed:
 
 ```
-ALPACA_API_KEY=your_api_key_here
-ALPACA_SECRET_KEY=your_secret_key_here
-DISCORD_WEBHOOK_URL=your_webhook_url_here  # optional
-HEALTHCHECK_URL=https://hc-ping.com/your-check-id  # optional, see "Get alerted if a run never happens"
-
-# Only for live trading — see Safety Rails before using
-# ALPACA_LIVE_API_KEY=...
-# ALPACA_LIVE_SECRET_KEY=...
-# CONFIRM_LIVE_TRADING=yes
+cp .env.example .env
 ```
+
+`.env.example` lists every setting (live-trading keys, the crypto bot's keys, Discord, healthchecks.io) with placeholders. Only the two paper keys are required, and the bot stops with an error naming any that are missing:
+
+```
+ALPACA_API_KEY=your-paper-api-key-id
+ALPACA_SECRET_KEY=your-paper-secret-key
+```
+
+A Discord webhook URL works like a password (anyone who has it can post to your channel), so the bots never write it to their logs: a failed alert is logged as just the error type, such as `ConnectionError (DNS lookup failed)`.
 
 Edit `config.json` to customize the strategy:
 
@@ -477,7 +480,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite (133 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the shape of Alpaca's data and the feed it's requested from, the earnings filter, the heartbeat, the backtester's fills and trailing stops, idle-cash funding, every safety rail, the dashboard API (including that other sites can't start a run), the server scheduler's timing across time zones and daylight-saving changes, the crypto bot's orders, safety rails and half-hour schedule against a fake account, and the 15-minute predictor's no-look-ahead guarantee. GitHub Actions runs it on every push.
+The suite (158 tests) runs against a fake Alpaca client and synthetic price data, so it needs no API keys or network. It covers the signal rules (including the look-ahead and warm-up edge cases), the shape of Alpaca's data and the feed it's requested from, the earnings filter, the heartbeat, the backtester's fills and trailing stops, idle-cash funding, every safety rail, the dashboard API (including that other sites can't start a run), the server scheduler's timing across time zones and daylight-saving changes, the crypto bot's orders, safety rails and half-hour schedule against a fake account, retries through network blips (orders are never resent) and alerts that never log their webhook URL, and the 15-minute predictor's no-look-ahead guarantee. GitHub Actions runs it on every push.
 
 ### View performance analytics
 

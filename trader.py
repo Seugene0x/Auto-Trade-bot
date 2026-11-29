@@ -16,6 +16,7 @@ from alpaca.common.exceptions import APIError
 from alpaca.trading.enums import OrderSide, OrderStatus, OrderType, QueryOrderStatus, TimeInForce
 from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest, TrailingStopOrderRequest
 
+import network
 import safety
 from common import (CONFIG, DATA_DIR, blocking_group, describe_stop, get_client, get_data_client,
                     open_trailing_stops, plan_position, stop_level, trading_mode)
@@ -42,6 +43,9 @@ STATE_FILE    = os.path.join(DATA_DIR, 'bot_state.json')
 PORTFOLIO_CSV = os.path.join(DATA_DIR, 'portfolio_history.csv')
 
 DRY_RUN = False   # set from --dry-run: no orders, no file writes, no Discord
+# Waits between retries when Alpaca can't be reached (~8 minutes in all): it runs once a
+# day, so riding out a Wi-Fi reconnect beats missing the day (as on Nov 27)
+RETRY_DELAYS = (5, 15, 60, 120, 300)
 
 FINAL_STATUSES = {OrderStatus.FILLED, OrderStatus.CANCELED, OrderStatus.EXPIRED,
                   OrderStatus.REJECTED, OrderStatus.REPLACED, OrderStatus.DONE_FOR_DAY}
@@ -107,7 +111,7 @@ def notify(title, fields, color=0x3fb950):
     try:
         requests.post(webhook_url, json=embed, timeout=5).raise_for_status()
     except requests.RequestException as e:
-        log.warning(f"Discord notification '{title}' failed: {e}")
+        log.warning(f"Discord notification '{title}' failed: {network.describe(e)}")   # never the URL
 
 
 def heartbeat(status='success', message=''):
@@ -126,7 +130,7 @@ def heartbeat(status='success', message=''):
         requests.post(url.rstrip('/') + suffix, data=message[-10_000:].encode(),
                       timeout=10).raise_for_status()
     except requests.RequestException as e:
-        log.warning(f"Heartbeat ping ({status}) failed: {e}")
+        log.warning(f"Heartbeat ping ({status}) failed: {network.describe(e)}")
 
 
 # --- Orders ---
@@ -222,7 +226,7 @@ def report_filled_stops(client, state):
 # --- Signals ---
 def signal_frame(ticker):
     """Indicators and signals on completed daily bars (the dashboard shows the same frame)."""
-    bars = get_alpaca_data(ticker, get_data_client())
+    bars = get_alpaca_data(ticker, network.Retrying(get_data_client(), log, RETRY_DELAYS))
     completed, _ = split_incomplete_bar(bars)   # never trade off a half-formed bar
     return compute_signals(completed, **PARAMS)
 
@@ -344,7 +348,7 @@ def live_prices(symbols):
     """Latest trade on IEX: real-time on the free plan (SIP prices are 15 minutes old)."""
     from alpaca.data.enums import DataFeed
     from alpaca.data.requests import StockLatestTradeRequest
-    trades = get_data_client().get_stock_latest_trade(
+    trades = network.Retrying(get_data_client(), log, RETRY_DELAYS).get_stock_latest_trade(
         StockLatestTradeRequest(symbol_or_symbols=sorted(symbols), feed=DataFeed.IEX))
     return {s: float(t.price) for s, t in trades.items()}
 
@@ -471,7 +475,7 @@ def send_weekly_summary(portfolio_value, state):
 
 
 def run():
-    client  = get_client()
+    client  = network.Retrying(get_client(), log, RETRY_DELAYS)   # reads retry, orders don't
     clock   = client.get_clock()
     account = client.get_account()
     portfolio_value = float(account.portfolio_value)
@@ -482,6 +486,10 @@ def run():
     log.info("=" * 55 + f" [{trading_mode().upper()}]" + (" [DRY RUN]" if DRY_RUN else ""))
     log.info(f"Portfolio: ${portfolio_value:,.2f} | Cash: ${cash:,.2f}")
 
+    if state.get('offline') and not DRY_RUN:
+        off = state.pop('offline')
+        log.warning(f"Back online: {off['skipped']} run(s) stopped for lack of a connection since {off['since']}")
+        notify('Bot back online', {'Runs missed': off['skipped'], 'Offline since': off['since']}, color=0xd29922)
     report_filled_stops(client, state)
     save_state(state)
 
@@ -687,6 +695,19 @@ def run():
     log.info("=" * 55)
 
 
+class Offline(Exception):
+    """Alpaca stayed unreachable through every retry: the run stops, but it isn't a crash."""
+
+
+def record_offline():
+    """Count a run lost to the network. Its own alert can't get out (no connection),
+    so the next run that gets through sends a 'back online' alert with the count."""
+    state = load_state()
+    off = state.setdefault('offline', {'since': datetime.now().strftime('%b %d %I:%M %p'), 'skipped': 0})
+    off['skipped'] += 1
+    save_state(state)
+
+
 def control(args):
     """--halt / --resume / --status: change or show the safety state without trading."""
     state = load_state()
@@ -738,8 +759,19 @@ if __name__ == '__main__':
     try:
         with safety.run_lock():
             heartbeat('start')
-            run()
+            try:
+                run()
+            except Exception as e:
+                if not network.is_transient(e):
+                    raise
+                record_offline()
+                raise Offline(network.describe(e)) from None
         heartbeat('success')
+    except Offline as e:
+        log.error(f"No connection even after retrying for ~{sum(RETRY_DELAYS) // 60} minutes ({e}). "
+                  f"This run stopped; the next scheduled run tries again and re-syncs with Alpaca.")
+        heartbeat('fail', f'stopped, no connection: {e}')
+        sys.exit(1)
     except safety.RunInProgress as e:
         log.warning(f"Not running: {e}")   # the run already in progress sends the heartbeat
     except safety.SafetyError as e:

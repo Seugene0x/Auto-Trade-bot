@@ -78,3 +78,21 @@ def test_accuracy_and_brier_score():
             {'window_start': '2026-11-27T10:30:00+00:00', 'p_up': '0.4', 'call': 'DOWN', 'outcome': ''}]   # still open
     a = bp.accuracy(rows)
     assert a['n'] == 2 and a['accuracy'] == 50 and a['brier'] == pytest.approx((0.4 ** 2 + 0.6 ** 2) / 2)
+
+
+def test_scheduled_run_rides_out_a_network_blip(monkeypatch):
+    """The Mac often starts a scheduled run before Wi-Fi is back: retry, don't crash."""
+    import requests
+    from datetime import datetime, timezone
+    calls = []
+
+    def update(now):
+        calls.append(now)
+        if len(calls) < 3:
+            raise requests.ConnectionError("Failed to resolve 'api.exchange.coinbase.com' (NameResolutionError)")
+        return {'current': None, 'rows': []}
+
+    monkeypatch.setattr(bp, 'update', update)
+    monkeypatch.setattr(bp.time, 'sleep', lambda s: None)
+    bp.run_once(datetime(2026, 11, 28, 12, 1, tzinfo=timezone.utc))
+    assert len(calls) == 3

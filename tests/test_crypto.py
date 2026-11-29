@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 import crypto_bot as cb
 import crypto_strategy as cs
@@ -236,6 +237,37 @@ def test_runs_at_five_and_thirty_five_past(now, nxt, monkeypatch):
     monkeypatch.setattr(cb, 'CFG', dict(CFG, run_minutes=[5, 35]))
     t = datetime.fromisoformat(f'2026-11-28T{now}:00+00:00')
     assert f'{cb.next_run(t):%H:%M}' == nxt
+
+
+DNS_DOWN = "Failed to resolve 'paper-api.alpaca.markets' (NameResolutionError: nodename nor servname provided)"
+
+
+def test_a_short_network_blip_is_retried_not_a_crash(bot):
+    class Waking(FakeCryptoClient):                  # Wi-Fi comes back on the third try
+        fails = 2
+
+        def get_account(self):
+            if self.fails:
+                self.fails -= 1
+                raise requests.ConnectionError(DNS_DOWN)
+            return super().get_account()
+
+    bot.signals['BTC/USD'] = signal(60_000, buy=True, atr=600)
+    c = bot.run(Waking(bot.prices))
+    assert ('buy', 'BTC/USD', 3_500.0) in c.log
+
+
+def test_a_long_outage_stops_the_run_quietly_and_the_next_run_reports_it(bot):
+    class Offline(FakeCryptoClient):
+        def get_account(self):
+            raise requests.ConnectionError(DNS_DOWN)
+
+    bot.monkeypatch.setattr(cb, 'setup_logging', lambda: None)
+    bot.monkeypatch.setattr(cb, 'get_trading_client', lambda key, secret: Offline(bot.prices))
+    assert cb.run_once() == 1 and cb.run_once() == 1
+    assert bot.state()['offline']['skipped'] == 2 and 'crashed' not in bot.alerts
+    bot.run(FakeCryptoClient(bot.prices))            # connection back
+    assert 'back online' in bot.alerts and 'offline' not in bot.state()
 
 
 def test_stop_trails_up_and_is_replaced_at_alpaca(bot):
