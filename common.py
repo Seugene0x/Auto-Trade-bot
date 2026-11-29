@@ -4,6 +4,8 @@ import os
 
 from dotenv import load_dotenv
 
+import network
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, '.env'))
 
@@ -51,13 +53,13 @@ def _credentials():
 def get_client():
     from alpaca.trading.client import TradingClient
     key, secret, paper = _credentials()
-    return TradingClient(key, secret, paper=paper)
+    return network.with_timeout(TradingClient(key, secret, paper=paper))
 
 
 def get_data_client():
     from alpaca.data.historical import StockHistoricalDataClient
     key, secret, _ = _credentials()
-    return StockHistoricalDataClient(key, secret)
+    return network.with_timeout(StockHistoricalDataClient(key, secret))
 
 
 def blocking_group(ticker, held, groups):

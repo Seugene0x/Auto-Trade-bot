@@ -7,6 +7,11 @@ errors a retry can't fix (bad keys, a rejected order, a bug) should stop a run.
 
 requests puts the full URL in its error messages, and a Discord webhook's URL is its
 password, so anything logged about a failed request goes through describe() first.
+
+alpaca-py sends every request with no timeout, so a connection that stalls (Wi-Fi dropping
+mid-request, a socket left half-open by sleep) waits forever: the run never ends, and launchd
+skips every later run while it hangs. with_timeout() turns that stall into a Timeout error,
+which Retrying already rides out.
 """
 import time
 
@@ -14,6 +19,7 @@ import requests
 
 RETRY_DELAYS = (5, 15, 60)                       # seconds between attempts, ~80 s in all
 TRANSIENT_STATUS = {408, 429, 500, 502, 503, 504}
+TIMEOUT = (10, 30)                               # seconds to connect, seconds of silence mid-reply
 
 
 def status_code(exc):
@@ -51,6 +57,23 @@ def describe(exc):
         return f'{name} (could not connect)'
     code = status_code(exc)
     return f'{name} (HTTP {code})' if code else name
+
+
+def with_timeout(client, timeout=TIMEOUT):
+    """Give every request an Alpaca client sends a time limit (alpaca-py sets none).
+
+    A timed-out read is retried by Retrying like any blip. A timed-out order is not: like
+    any lost order reply it stops the run, and the next run re-syncs from Alpaca.
+    """
+    session = client._session
+    send = session.request
+
+    def request(method, url, **kwargs):
+        kwargs.setdefault('timeout', timeout)
+        return send(method, url, **kwargs)
+
+    session.request = request
+    return client
 
 
 def with_retries(call, log, what, delays=RETRY_DELAYS):

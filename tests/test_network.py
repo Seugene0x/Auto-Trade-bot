@@ -1,8 +1,10 @@
 """network.py and its use in both bots: which errors are worth retrying, retries that stop
-in time, orders that are never resent, and logs that never contain a webhook URL."""
+in time, orders that are never resent, requests that can't hang, and logs that never
+contain a webhook URL."""
 import importlib
 import json
 import logging
+import socket
 from types import SimpleNamespace as NS
 
 import pytest
@@ -95,6 +97,37 @@ def test_orders_and_real_errors_are_never_retried(monkeypatch):
     with pytest.raises(requests.HTTPError):
         client.get_account()
     assert calls == ['buy', 'account']
+
+
+def test_a_stalled_connection_times_out_instead_of_hanging():
+    from alpaca.trading.client import TradingClient
+    # The OS accepts the connection but nothing ever answers: a stalled request.
+    server = socket.create_server(('127.0.0.1', 0))
+    url = f'http://127.0.0.1:{server.getsockname()[1]}'
+    client = network.with_timeout(TradingClient('key', 'secret', url_override=url), timeout=(1, 0.5))
+    try:
+        with pytest.raises(requests.Timeout) as err:
+            client.get_clock()
+    finally:
+        server.close()
+    assert network.is_transient(err.value)       # so Retrying tries the read again
+
+
+@pytest.mark.parametrize('make_client', [
+    lambda: importlib.import_module('common').get_client(),
+    lambda: importlib.import_module('common').get_data_client(),
+    lambda: importlib.import_module('crypto_bot').get_trading_client('key', 'secret'),
+    lambda: importlib.import_module('crypto_bot').get_data_client('key', 'secret'),
+])
+def test_every_alpaca_client_has_a_timeout(make_client, monkeypatch):
+    monkeypatch.setenv('ALPACA_API_KEY', 'key')
+    monkeypatch.setenv('ALPACA_SECRET_KEY', 'secret')
+    sent = []
+    monkeypatch.setattr(requests.Session, 'request', lambda self, method, url, **kw: sent.append(kw))
+    session = make_client()._session
+    session.request('GET', 'http://example.invalid')
+    session.request('GET', 'http://example.invalid', timeout=99)
+    assert [kw['timeout'] for kw in sent] == [network.TIMEOUT, 99]    # an explicit timeout still wins
 
 
 @pytest.mark.parametrize('module, func, var', [
