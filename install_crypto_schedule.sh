@@ -1,7 +1,7 @@
 #!/bin/bash
 # Install (or remove) the launchd jobs for the crypto side:
 #   com.tradingbot.crypto  crypto_bot.py every 30 minutes (:05 and :35, run_minutes in crypto_config.json)
-#   com.tradingbot.btc15m  btc_predict.py at :00, :15, :30 and :45 (predicts only, never trades)
+#   com.tradingbot.btc15m  btc_predict.py at :00, :15, :30 and :45 (paper bets only, never trades)
 #   ./install_crypto_schedule.sh              install both (run it again after changing run_minutes)
 #   ./install_crypto_schedule.sh --uninstall  remove both
 # Separate from the stock bot's schedule (install_schedule.sh); neither touches the other.

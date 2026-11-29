@@ -33,6 +33,9 @@
     "product": "BTC-USD",
     "train_days": 90,
     "l2": 10.0,
-    "confident_pct": 55
+    "confident_pct": 55,
+    "bankroll_usd": 1000,
+    "bet_usd": 10,
+    "bet_price": 0.51
   }
 }

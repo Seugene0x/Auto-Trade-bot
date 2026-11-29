@@ -6,7 +6,8 @@ Kalshi, Robinhood): will Bitcoin end this 15-minute window higher than it starte
 At the start of each window it fits a small logistic-regression model on the last
 `train_days` of Coinbase 15-minute candles and predicts P(up) for the window that just
 opened. Every prediction is saved and scored once the window closes, so the running
-accuracy is always on record. It predicts only: it places no trades anywhere.
+accuracy is always on record. It places no trades anywhere: confident calls get a pretend
+bet from a paper bankroll, settled like those markets (a share pays $1 if the call is right).
 
 Why Coinbase candles: those markets settle on an index price (CF Benchmarks' BRTI),
 which Coinbase feeds into; Alpaca's own BTC trades are too thin for 15-minute candles.
@@ -48,7 +49,8 @@ WINDOW      = timedelta(minutes=15)
 FILES_DIR   = os.path.join(DATA_DIR, 'crypto_data')
 CANDLES_CSV = os.path.join(FILES_DIR, 'btc_15m_candles.csv')
 PREDICTIONS = os.path.join(FILES_DIR, 'btc_15m_predictions.csv')
-PRED_FIELDS = ['window_start', 'window_end', 'p_up', 'call', 'start_price', 'end_price', 'outcome', 'correct']
+PRED_FIELDS = ['window_start', 'window_end', 'p_up', 'call', 'start_price', 'end_price', 'outcome', 'correct',
+               'stake', 'price', 'pnl']
 COINBASE    = 'https://api.exchange.coinbase.com/products/{product}/candles'
 FEATURES    = ['r1', 'r2', 'r4', 'r16', 'r96', 'vol_ratio', 'rsi', 'ema_gap', 'range_pos',
                'hour_sin', 'hour_cos', 'weekend']
@@ -213,7 +215,34 @@ def score(rows, candles):
             r['end_price'] = f"{bar['Close']:.2f}"
             r['outcome'] = 'UP' if bar['Close'] > bar['Open'] else 'DOWN'
             r['correct'] = str(r['call'] == r['outcome'])
+            if r.get('stake'):                          # stake buys stake/price shares, each pays $1 if right
+                stake = float(r['stake'])
+                r['pnl'] = f"{stake / float(r['price']) - stake if r['correct'] == 'True' else -stake:.2f}"
     return rows
+
+
+# --- Paper bets ---------------------------------------------------------------------------
+
+def bankroll(rows):
+    """Paper money free to bet: the start, plus settled wins and losses, less stakes still riding."""
+    settled = sum(float(r['pnl']) for r in rows if r.get('pnl'))
+    riding = sum(float(r['stake']) for r in rows if r.get('stake') and not r.get('pnl'))
+    return CFG['bankroll_usd'] + settled - riding
+
+
+def bet_for(rows, p_up):
+    """The paper bet on a new call: a fixed stake when the model is confident and can afford it."""
+    if max(p_up, 1 - p_up) * 100 < CFG['confident_pct'] or bankroll(rows) < CFG['bet_usd']:
+        return {}
+    # shortcut: a fixed share price (bet_price, a coin flip plus spread and fees), not the market's
+    # live odds. Read the real Polymarket/Kalshi price before trusting the P&L.
+    return {'stake': f"{CFG['bet_usd']:.2f}", 'price': f"{CFG['bet_price']:.2f}"}
+
+
+def bet_summary(rows):
+    done = [r for r in rows if r.get('pnl')]
+    return {'bankroll': bankroll(rows), 'start': CFG['bankroll_usd'], 'bets': len(done),
+            'won': sum(float(r['pnl']) > 0 for r in done), 'pnl': sum(float(r['pnl']) for r in done)}
 
 
 def accuracy(rows, since=None):
@@ -252,7 +281,7 @@ def update(now=None):
             pred = predict_window(candles, window)
             current = {'window_start': window.isoformat(), 'window_end': pred['window_end'].isoformat(),
                        'p_up': f"{pred['p_up']:.4f}", 'call': pred['call'],
-                       'start_price': f"{pred['start_price']:.2f}"}
+                       'start_price': f"{pred['start_price']:.2f}", **bet_for(rows, pred['p_up'])}
             rows.append(current)
         write_predictions(rows[-20_000:])
     return {'window': window, 'current': current, 'rows': rows, 'ready': ready,
@@ -274,9 +303,18 @@ def run_once(now=None):
     p = float(cur['p_up'])
     print(f"BTC {window:%H:%M}-{window + WINDOW:%H:%M} UTC: {cur['call']} (P(up) {p * 100:.1f}%, "
           f"confidence {abs(p - 0.5) * 200:.0f}%) | start ${float(cur['start_price']):,.2f}")
+    if cur.get('stake'):
+        print(f"Paper bet: ${float(cur['stake']):,.2f} on {cur['call']} at {float(cur['price']) * 100:.0f}¢ a share")
     day = accuracy(result['rows'], (now - timedelta(days=1)).isoformat())
     if day:
         print(f"Last 24 h: {day['accuracy']:.1f}% right over {day['n']} windows (a coin flip is 50%)")
+    print_bets(result['rows'])
+
+
+def print_bets(rows):
+    b = bet_summary(rows)
+    print(f"Paper bankroll: ${b['bankroll']:,.2f} (started ${b['start']:,.0f}) · {b['bets']} bets settled, "
+          f"{b['won']} won, P&L ${b['pnl']:+,.2f}")
 
 
 def status():
@@ -296,6 +334,7 @@ def status():
         if a:
             print(f"{label:14} {a['accuracy']:5.1f}% right over {a['n']:>5} windows · Brier {a['brier']:.4f} "
                   f"(a coin flip scores 0.2500)")
+    print_bets(rows)
 
 
 # --- Walk-forward backtest -------------------------------------------------------------
@@ -359,7 +398,7 @@ def loop():
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='15-minute Bitcoin up/down prediction (no trading).')
+    parser = argparse.ArgumentParser(description='15-minute Bitcoin up/down prediction (paper bets only).')
     parser.add_argument('--loop', action='store_true', help='predict every 15 minutes, forever')
     parser.add_argument('--status', action='store_true', help='recent calls and running accuracy')
     parser.add_argument('--backtest', action='store_true', help='walk-forward test of the model')

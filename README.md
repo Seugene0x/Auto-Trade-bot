@@ -32,7 +32,7 @@ An automated stock trading bot built in Python using the Alpaca Markets API. The
 - **Dry-run mode** — see what the bot would do without placing orders
 - **Runs on a server** — Docker image and compose file with a built-in weekday scheduler, so the bot doesn't depend on a laptop being awake
 - **Risky crypto bot** — a separate bot trading $10,000 of paper money in crypto around the clock, on its own paper account with its own safety limits
-- **15-minute Bitcoin prediction** — predicts whether BTC ends each 15-minute window up or down, and scores every call against what happened
+- **15-minute Bitcoin prediction** — predicts whether BTC ends each 15-minute window up or down, scores every call against what happened, and paper-bets the confident ones
 - **Config-driven** — all parameters controlled from `config.json`
 
 ---
@@ -206,7 +206,7 @@ python crypto_bot.py --halt "reason"       # stop new buys (stops and exits keep
 
 ### 15-minute Bitcoin prediction
 
-`btc_predict.py` answers the question behind the **"BTC Up or Down – 15 minutes"** prediction markets (Polymarket, Kalshi, Robinhood): will Bitcoin end this 15-minute window higher than it started? At the start of every window it retrains a small logistic-regression model on the last 90 days of Coinbase 15-minute candles and predicts the chance of "up". Coinbase feeds the index these markets settle on, while Alpaca's own BTC trades are too thin for 15-minute candles. The inputs are recent returns over 15 minutes to a day (scaled by volatility), RSI, distance from the 20-candle average, position in the 4-hour range, and time of day. **It predicts only; it never trades.** Every call is saved and scored when its window closes.
+`btc_predict.py` answers the question behind the **"BTC Up or Down – 15 minutes"** prediction markets (Polymarket, Kalshi, Robinhood): will Bitcoin end this 15-minute window higher than it started? At the start of every window it retrains a small logistic-regression model on the last 90 days of Coinbase 15-minute candles and predicts the chance of "up". Coinbase feeds the index these markets settle on, while Alpaca's own BTC trades are too thin for 15-minute candles. The inputs are recent returns over 15 minutes to a day (scaled by volatility), RSI, distance from the 20-candle average, position in the 4-hour range, and time of day. **It never trades.** Every call is saved and scored when its window closes, and each confident call (55%+ either way) gets a pretend $10 bet from a $1,000 paper bankroll, priced at 51¢ a share and paying $1 if right (`bankroll_usd`, `bet_usd`, `bet_price` in `crypto_config.json`). The 51¢ is a stand-in for the market's real odds, so treat the P&L as rough.
 
 Walk-forward test over the last 180 days: 17,368 windows, retrained each day on only the 90 days before it.
 

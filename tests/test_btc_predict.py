@@ -72,6 +72,26 @@ def test_a_prediction_is_scored_once_its_window_closes():
     assert rows[0]['outcome'] == 'UP' and rows[0]['correct'] == 'True'
 
 
+def test_paper_bets_only_on_confident_calls_it_can_afford(monkeypatch):
+    monkeypatch.setitem(bp.CFG, 'bankroll_usd', 25)
+    monkeypatch.setitem(bp.CFG, 'bet_usd', 10)
+    assert bp.bet_for([], 0.52) == {}                            # not confident: no bet
+    assert bp.bet_for([], 0.40)['stake'] == '10.00'               # confident DOWN bets too
+    riding = [{'stake': '10.00', 'pnl': ''}, {'stake': '10.00', 'pnl': ''}]
+    assert bp.bankroll(riding) == 5 and bp.bet_for(riding, 0.70) == {}   # $5 left can't cover $10
+
+
+def test_a_paper_bet_settles_when_its_window_closes():
+    w1, w2 = pd.Timestamp('2026-11-27T10:00:00+00:00'), pd.Timestamp('2026-11-27T10:15:00+00:00')
+    bars = pd.DataFrame({'Open': [100.0, 100.0], 'High': [101.0, 101.0], 'Low': [99.0, 99.0],
+                         'Close': [100.5, 99.5], 'Volume': [1.0, 1.0]}, index=[w1, w2])
+    bet = {'call': 'UP', 'p_up': '0.6', 'stake': '10.00', 'price': '0.50'}
+    rows = bp.score([{**bet, 'window_start': w1.isoformat()}, {**bet, 'window_start': w2.isoformat()}], bars)
+    assert [r['pnl'] for r in rows] == ['10.00', '-10.00']        # right: 20 shares pay $20; wrong: stake lost
+    s = bp.bet_summary(rows)
+    assert (s['bets'], s['won'], s['pnl'], s['bankroll']) == (2, 1, 0, bp.CFG['bankroll_usd'])
+
+
 def test_accuracy_and_brier_score():
     rows = [{'window_start': '2026-11-27T10:00:00+00:00', 'p_up': '0.6', 'call': 'UP', 'outcome': 'UP', 'correct': 'True'},
             {'window_start': '2026-11-27T10:15:00+00:00', 'p_up': '0.6', 'call': 'UP', 'outcome': 'DOWN', 'correct': 'False'},

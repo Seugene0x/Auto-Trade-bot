@@ -127,7 +127,11 @@ function renderPrediction() {
     el('div', {class: 'mini-stats'}, line('Right, last 24 h', s.day), line('Right, last 7 days', s.week),
       line('Right, all time', s.all),
       el('div', null, el('div', {class: 'stat-label', text: 'Backtest'}), el('div', {class: 'stat-value', text: '52.1%'}),
-        el('div', {class: 'srow-detail', text: '180 days; coin flip 50%'}))),
+        el('div', {class: 'srow-detail', text: '180 days; coin flip 50%'})),
+      el('div', null, el('div', {class: 'stat-label', text: 'Paper bankroll'}),
+        el('div', {class: 'stat-value', text: price(p.bets.bankroll)}),
+        el('div', {class: 'srow-detail', text: `${p.bets.bets} bets, ${p.bets.won} won · ${signedUsd(p.bets.pnl)}` +
+          (cur.stake ? ` · $${Number(cur.stake).toFixed(0)} on ${cur.call} now` : '')}))),
     recent.length ? [
       el('div', {class: 'strip', role: 'img', 'aria-label': 'Last calls: green right, red wrong'},
         recent.map((r) => el('span', {class: r.correct === 'True' ? 'hit' : r.correct === 'False' ? 'miss' : 'open',

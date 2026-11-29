@@ -150,6 +150,7 @@ def prediction_data():
         'current': result['current'], 'ready': result['ready'],
         'live_price': live, 'now': now.isoformat(),
         'stats': stats,
+        'bets': btc_predict.bet_summary(rows),
         'recent': rows[-48:],
         'confident_pct': btc_predict.CFG['confident_pct'],
     }
