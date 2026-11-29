@@ -265,6 +265,7 @@ trading-bot/
 ├── crypto_config.json     # Its settings, including the 15-minute predictor's
 ├── btc_predict.py         # 15-minute Bitcoin up/down prediction, scored as it goes
 ├── install_crypto_schedule.sh  # launchd jobs for the crypto bot and the predictor
+├── install_dashboard.sh   # launchd job that keeps the dashboard running (macOS)
 ├── Dockerfile             # One image for the scheduler and the dashboard
 ├── docker-compose.yml     # Server deployment: scheduler + dashboard + data volume
 ├── docs/                  # README screenshots
@@ -457,6 +458,15 @@ python3 dashboard.py
 ```
 
 Opens automatically at `http://localhost:5001`
+
+To keep it running in the background instead (starts at login, restarts if it stops):
+
+```bash
+./install_dashboard.sh              # then open http://localhost:5001
+./install_dashboard.sh --uninstall
+```
+
+For an app icon, open the page in Safari and choose **File → Add to Dock**: it opens in its own window like an app.
 
 ### Run a backtest
 

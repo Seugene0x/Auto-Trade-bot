@@ -12,6 +12,7 @@ or trigger orders.
 """
 import glob
 import json
+import logging
 import os
 import plistlib
 import re
@@ -495,7 +496,9 @@ crypto_dashboard.register(app, cached=cached, num=num, parse_log_line=parse_log_
 
 if __name__ == '__main__':
     url = f'http://localhost:{PORT}'
-    if HOST == '127.0.0.1':   # on a desktop, not in a container
+    if os.getenv('DASHBOARD_BACKGROUND') == '1':   # kept running by launchd (install_dashboard.sh)
+        logging.getLogger('werkzeug').setLevel(logging.WARNING)   # no log line per page refresh
+    elif HOST == '127.0.0.1':   # started by hand on a desktop, not in a container
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     print(f"Dashboard running at {url}  —  press Ctrl+C to stop")
     app.run(host=HOST, port=PORT, debug=False, use_reloader=False, threaded=True)
