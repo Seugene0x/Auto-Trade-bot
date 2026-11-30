@@ -1,6 +1,7 @@
 {
   "budget_usd": 10000,
   "symbols": ["BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD", "DOGE/USD", "AVAX/USD", "LINK/USD", "LTC/USD"],
+  "watch_only": ["BONK/USD", "PEPE/USD", "SHIB/USD", "TRUMP/USD", "WIF/USD"],
 
   "breakout_hours": 480,
   "exit_hours": 240,

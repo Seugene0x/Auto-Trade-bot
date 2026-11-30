@@ -276,6 +276,50 @@ function renderSignals() {
           el('td', null, el('span', {class: `signal signal-${r.signal}`, text: r.signal === 'none' ? 'none' : r.signal.toUpperCase()})))))));
 }
 
+/* ---------- Watch-only coins (never traded) ---------- */
+
+const tiny = (n) => (n == null ? '—' : n > 0 && n < 0.01 ? '$' + n.toPrecision(3) : price(n));
+const compact = (n) => (n == null ? '—' : '$' + Intl.NumberFormat('en-US', {notation: 'compact', maximumFractionDigits: 1}).format(n));
+const age = (h) => (h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`);
+const changeCell = (n) => el('td', {class: `num ${dir(n, 1)}`, text: pct(n, 1)});
+
+async function loadWatch() {
+  try {
+    renderWatch(await getJSON('/api/crypto/watch'));
+  } catch (e) {
+    mount('watch-alpaca', el('p', {class: 'empty', text: 'Could not load: ' + e.message}));
+    mount('watch-new', el('p', {class: 'empty', text: 'Could not load: ' + e.message}));
+  }
+}
+
+function renderWatch(w) {
+  const coin = (s) => el('span', {class: 'ticker', text: s.replace('/USD', '')});
+  mount('watch-alpaca', w.alpaca_error ? el('p', {class: 'empty', text: 'Could not load Alpaca prices: ' + w.alpaca_error}) :
+    el('table', null,
+      el('thead', null, el('tr', null, ['Coin', 'Price', '24 h', '7 days', 'Last 7 days'].map((c, i) =>
+        el('th', {class: i >= 1 && i <= 3 ? 'num' : null, text: c})))),
+      el('tbody', null, w.alpaca.map((r) => r.error
+        ? el('tr', null, el('td', null, coin(r.symbol)), el('td', {colspan: 4, class: 'muted', text: r.error}))
+        : el('tr', null, el('td', null, coin(r.symbol)), el('td', {class: 'num', text: tiny(r.price)}),
+            changeCell(r.change_24h), changeCell(r.change_7d), el('td', null, sparkline(r.spark, `${r.symbol}, last 7 days`)))))));
+
+  if (w.new_error) { mount('watch-new', el('p', {class: 'empty', text: 'Could not load DexScreener: ' + w.new_error})); return; }
+  if (!w.new.length) {
+    mount('watch-new', el('p', {class: 'empty', text: `None of the newest coins has ${compact(w.min_liquidity)} of trading money behind it right now.`}));
+    return;
+  }
+  mount('watch-new', el('table', null,
+    el('thead', null, el('tr', null, ['Coin', 'Chain', 'Age', 'Price', '24 h', ['Liquidity', el('small', {text: 'money to trade against'})], 'Market cap', ''].map((c, i) =>
+      el('th', {class: i >= 3 && i <= 6 ? 'num' : null}, c)))),
+    el('tbody', null, w.new.map((r) => el('tr', null,
+      el('td', null, el('span', {class: 'ticker', text: r.symbol}),
+        r.name.toLowerCase() !== r.symbol.toLowerCase() ? el('div', {class: 'small muted', text: r.name}) : null),
+      el('td', {text: r.chain}), el('td', {text: age(r.age_hours)}), el('td', {class: 'num', text: tiny(r.price)}),
+      changeCell(r.change_24h), el('td', {class: 'num', text: compact(r.liquidity)}), el('td', {class: 'num', text: compact(r.market_cap)}),
+      el('td', null, r.url.startsWith('https://dexscreener.com/')
+        ? el('a', {href: r.url, target: '_blank', rel: 'noopener noreferrer', text: 'Chart'}) : null))))));
+}
+
 /* ---------- Runs ---------- */
 
 function renderRuns(runs) {
@@ -325,6 +369,8 @@ if (theme === 'light' || theme === 'dark') document.documentElement.dataset.them
 loadPrediction();
 loadAccount();
 loadSignals();
+loadWatch();
+setInterval(loadWatch, 5 * 60 * 1000);
 setInterval(tickCountdown, 1000);
 setInterval(loadPrediction, 60 * 1000);
 setInterval(loadAccount, 60 * 1000);

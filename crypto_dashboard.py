@@ -12,8 +12,10 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
+import requests
 from flask import Blueprint, abort, jsonify, request
 
 import btc_predict
@@ -131,6 +133,73 @@ def signals_data():
                                     'fast_days': round(cfg['ema_fast_hours'] / 24)}}
 
 
+# --- Watch-only coins: shown, never traded ------------------------------------------------
+
+DEXSCREENER = 'https://api.dexscreener.com'
+NEW_MIN_LIQUIDITY = 50_000               # below this a brand-new coin is mostly a lottery ticket or a scam
+NEW_MAX_AGE = timedelta(days=7)
+SAFE_PART = re.compile(r'[A-Za-z0-9_-]{1,100}')   # chain and pair IDs come from a third party: check before linking
+
+
+def watch_data():
+    """Alpaca's other memecoins (`watch_only` in crypto_config.json) and the newest coins on
+    DexScreener with real money behind them. Each half fails on its own."""
+    out = {'min_liquidity': NEW_MIN_LIQUIDITY}
+    for key, fn in (('alpaca', alpaca_watch), ('new', new_coins)):
+        try:
+            out[key] = fn()
+        except Exception as e:
+            out[key + '_error'] = f'{type(e).__name__}: {e}'
+    return out
+
+
+def alpaca_watch():
+    symbols = cb.CFG.get('watch_only', [])
+    now = datetime.now(timezone.utc)
+    bars = cb.load_bars(cb.get_data_client(), symbols, now - timedelta(hours=7 * 24 + 1), now) if symbols else {}
+    rows = []
+    for sym in symbols:
+        c = bars[sym]['Close'] if sym in bars else []
+        if len(c) < 25:
+            rows.append({'symbol': sym, 'error': 'no recent prices on Alpaca'})
+            continue
+        last = float(c.iloc[-1])
+        rows.append({'symbol': sym, 'price': _num(last, 10), 'change_24h': _num((last / c.iloc[-25] - 1) * 100),
+                     'change_7d': _num((last / c.iloc[0] - 1) * 100), 'spark': [_num(v, 10) for v in c.iloc[::4]]})
+    return rows
+
+
+def new_coins():
+    """The newest DexScreener token profiles (creators pay for these, so they're ads, not picks),
+    each priced from its most-traded pair, keeping those with NEW_MIN_LIQUIDITY and under a week old."""
+    def get(path):
+        r = requests.get(DEXSCREENER + path, timeout=10, headers={'User-Agent': 'trading-bot-dashboard/1.0'})
+        r.raise_for_status()
+        return r.json()
+
+    by_chain = {}
+    for p in get('/token-profiles/latest/v1'):
+        if SAFE_PART.fullmatch(str(p.get('chainId'))) and SAFE_PART.fullmatch(str(p.get('tokenAddress'))):
+            by_chain.setdefault(p['chainId'], []).append(p['tokenAddress'])
+    best = {}
+    for chain, addresses in by_chain.items():
+        for pair in get(f"/tokens/v1/{chain}/{','.join(addresses[:30])}"):
+            key = (chain, pair['baseToken']['address'])
+            if (pair.get('liquidity') or {}).get('usd', 0) > (best.get(key, {}).get('liquidity') or {}).get('usd', -1):
+                best[key] = pair
+    now_ms, rows = time.time() * 1000, []
+    for (chain, _), p in best.items():
+        liquidity, age_ms = (p.get('liquidity') or {}).get('usd') or 0, now_ms - (p.get('pairCreatedAt') or 0)
+        if liquidity < NEW_MIN_LIQUIDITY or age_ms > NEW_MAX_AGE.total_seconds() * 1000 \
+                or not SAFE_PART.fullmatch(str(p.get('pairAddress'))):
+            continue
+        rows.append({'symbol': str(p['baseToken'].get('symbol', '?'))[:20], 'name': str(p['baseToken'].get('name', ''))[:40],
+                     'chain': chain, 'age_hours': round(age_ms / 3.6e6, 1), 'price': _num(float(p.get('priceUsd') or 0), 10),
+                     'change_24h': _num((p.get('priceChange') or {}).get('h24')), 'liquidity': round(liquidity),
+                     'market_cap': p.get('marketCap'), 'url': f"https://dexscreener.com/{chain}/{p['pairAddress']}"})
+    return sorted(rows, key=lambda r: r['age_hours'])
+
+
 # --- The 15-minute Bitcoin call ----------------------------------------------------------
 
 def prediction_data():
@@ -198,6 +267,11 @@ def api_account():
 @bp.get('/api/crypto/signals')
 def api_signals():
     return _json(lambda: _helpers['cached']('crypto-signals', 300, signals_data))
+
+
+@bp.get('/api/crypto/watch')
+def api_watch():
+    return _json(lambda: _helpers['cached']('crypto-watch', 300, watch_data))
 
 
 @bp.get('/api/crypto/prediction')

@@ -68,3 +68,41 @@ def test_each_window_is_called_once_and_only_after_its_last_candle(api, monkeypa
     monkeypatch.setattr(bp, 'fetch_candles', lambda start, end: df.iloc[:-1])   # last candle not published
     late = bp.update(now + timedelta(minutes=15))
     assert late['current'] is None and late['ready'] is False
+
+
+def test_watch_list_shows_alpaca_memecoins_and_only_new_coins_with_real_money(api, monkeypatch):
+    now_ms = datetime.now(timezone.utc).timestamp() * 1000
+    hours = pd.date_range(end=datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0),
+                          periods=169, freq='h')
+    monkeypatch.setitem(cb.CFG, 'watch_only', ['PEPE/USD', 'GONE/USD'])
+    monkeypatch.setattr(cb, 'load_bars', lambda client, symbols, start, end=None: {   # PEPE doubles over the week
+        'PEPE/USD': pd.DataFrame({'Close': np.linspace(0.000005, 0.00001, 169)}, index=hours)})
+
+    def pair(symbol, liquidity, hours_old, address):
+        return {'baseToken': {'address': symbol, 'symbol': symbol, 'name': symbol.title()}, 'pairAddress': address,
+                'liquidity': {'usd': liquidity}, 'pairCreatedAt': now_ms - hours_old * 3.6e6, 'priceUsd': '0.0021',
+                'priceChange': {'h24': 140.0}, 'marketCap': 2_100_000}
+
+    def get(url, **kw):
+        body = ([{'chainId': 'solana', 'tokenAddress': a} for a in ('GOOD', 'TINY', 'OLD')] +
+                [{'chainId': 'bad/../chain', 'tokenAddress': 'X'}]           # never put into a URL
+                if url.endswith('/token-profiles/latest/v1') else
+                [pair('GOOD', 80_000, 3, 'pairA'), pair('GOOD', 9_000, 3, 'pairB'),   # its most-traded pair wins
+                 pair('TINY', 5_000, 1, 'pairC'), pair('OLD', 900_000, 24 * 10, 'pairD')])
+        return type('R', (), {'json': lambda self: body, 'raise_for_status': lambda self: None})()
+    monkeypatch.setattr(cd.requests, 'get', get)
+
+    w = api.get('/api/crypto/watch').get_json()
+    pepe, gone = w['alpaca']
+    assert pepe['symbol'] == 'PEPE/USD' and pepe['change_7d'] == pytest.approx(100, abs=0.5)
+    assert 'error' in gone                                                       # Alpaca had no prices for it
+    assert [(r['symbol'], r['url']) for r in w['new']] == [('GOOD', 'https://dexscreener.com/solana/pairA')]
+
+
+def test_watch_list_halves_fail_on_their_own(api, monkeypatch):
+    monkeypatch.setitem(cb.CFG, 'watch_only', [])
+    def down(url, **kw):
+        raise cd.requests.ConnectionError('DexScreener unreachable')
+    monkeypatch.setattr(cd.requests, 'get', down)
+    w = api.get('/api/crypto/watch').get_json()
+    assert w['alpaca'] == [] and 'DexScreener unreachable' in w['new_error']
