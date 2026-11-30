@@ -644,7 +644,7 @@ def backtest(days):
     now = datetime.now(timezone.utc)
     start = now - timedelta(days=days)
     print(f"Loading {days} days of hourly bars for {len(SYMBOLS)} coins...")
-    data = load_bars(get_data_client(), SYMBOLS, start - timedelta(hours=HISTORY_HOURS), now)
+    data = load_bars(network.Retrying(get_data_client(), log), SYMBOLS, start - timedelta(hours=HISTORY_HOURS), now)
     res = strat.simulate(data, CFG, start=pd.Timestamp(start))
     bot = strat.curve_stats(res['equity'])
     btc = strat.curve_stats(strat.buy_and_hold(data, ['BTC/USD'], pd.Timestamp(start), BUDGET))
