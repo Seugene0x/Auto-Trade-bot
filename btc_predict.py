@@ -272,8 +272,9 @@ def bankroll(rows):
 
 def bet_for(rows, p_up, window_start, now):
     """The paper bet on a new call: up to `bet_usd` of whole Kalshi contracts at the live ask, plus
-    Kalshi's taker fee, when the model is confident, the window has just opened and the bankroll
-    covers it. No Kalshi price, no bet: a made-up price would make the P&L meaningless."""
+    Kalshi's taker fee, when the model is confident, its probability beats that price (a positive
+    expected value), the window has just opened and the bankroll covers it. No Kalshi price, no
+    bet: a made-up price would make the P&L meaningless."""
     if max(p_up, 1 - p_up) * 100 < CFG['confident_pct'] or now - window_start > BET_DEADLINE:
         return {}
     try:
@@ -284,7 +285,14 @@ def bet_for(rows, p_up, window_start, now):
     contracts = math.floor(CFG['bet_usd'] / ask) if 0 < ask < 1 else 0
     stake = contracts * ask
     fee = math.ceil(round(KALSHI_FEE * contracts * ask * (1 - ask) * 100, 6)) / 100
-    if not contracts or stake + fee > bankroll(rows):
+    if not contracts:
+        return {}
+    win_prob = max(p_up, 1 - p_up)
+    if win_prob * contracts <= stake + fee:     # expected payout ($1 per winning contract) must beat the cost
+        print(f"No paper bet: the model gives {win_prob:.1%}, but Kalshi charges "
+              f"{(stake + fee) / contracts * 100:.1f}¢ a contract with the fee")
+        return {}
+    if stake + fee > bankroll(rows):
         return {}
     return {'stake': f'{stake:.2f}', 'price': f'{ask:.4f}', 'fee': f'{fee:.2f}', 'kalshi': ticker}
 

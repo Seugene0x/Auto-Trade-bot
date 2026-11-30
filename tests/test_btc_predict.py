@@ -103,6 +103,17 @@ def test_waits_for_kalshi_to_open_the_windows_market(monkeypatch):
     assert bp.kalshi_quote(W, True) == ('THIS', 0.51)                       # appeared on the third look
 
 
+def test_bets_only_when_the_model_beats_kalshis_price_plus_fee(monkeypatch):
+    def market(ask):
+        kalshi(monkeypatch, markets=[{'ticker': 'THIS', 'close_time': '2026-11-27T10:15:00Z',
+                                      'yes_ask_dollars': ask, 'no_ask_dollars': '0.5000'}])
+    now = W + timedelta(seconds=30)
+    market('0.5600')                     # 17 contracts cost 56¢ + 1.8¢ fee each: a 56% call loses on average
+    assert bp.bet_for([], 0.56, W, now) == {}
+    market('0.5300')                     # 18 at 53¢ + 1.8¢ = 54.8¢ each: a 56% call is worth it
+    assert bp.bet_for([], 0.56, W, now)['stake'] == '9.54'
+
+
 def test_no_paper_bet_when_unsure_late_unpriced_or_unaffordable(monkeypatch):
     kalshi(monkeypatch, markets=[{'ticker': 'THIS', 'close_time': '2026-11-27T10:15:00Z',
                                   'yes_ask_dollars': '0.5000', 'no_ask_dollars': '0.5100'}])
