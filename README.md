@@ -185,6 +185,8 @@ A second, separate bot that trades crypto around the clock with **$10,000 of pap
 
 **Strategy** (`crypto_strategy.py`, shared by the live bot and its backtest): buy a coin when its hourly close breaks above its highest price of the last **20 days** while it's in an uptrend (price above its ~50-day average, and the 20-day average above that). The stop trails **16 × the hourly ATR**, about three days of typical movement, below the highest close; the bot also exits on a close below the 10-day low. Crypto has no trailing-stop order type at Alpaca, so the stop is a **stop-limit order held at Alpaca** that the bot ratchets up every run; if a fast drop skips past its limit, the next run sells at market. It runs every 30 minutes, but the signals come from completed hourly bars, so each bar's buy decisions are made once: the :35 run re-checks stops and prices, and won't buy back a coin that was stopped out since the :05 run. Up to 4 coins, 2 new buys per hour, 6 per day, total risk across all open stops capped at 8%, and every buy needs Alpaca's price to agree with Coinbase's within 3%. Watchlist: BTC, ETH, SOL, XRP, DOGE, AVAX, LINK, LTC.
 
+**New coins:** every run checks Alpaca's coin list and sends a Discord alert the first time a coin appears. The bot never trades a new coin on its own: backtest it, then add it to `symbols` in `crypto_config.json`. Alpaca's other memecoins (BONK, PEPE, SHIB, TRUMP, WIF) were backtested in Nov 2026 over 1 and 2.7 years. Each one lowered the bot's return, and holding them lost 39–98%, so none were added.
+
 **Backtest** on Alpaca's hourly data, $10,000, fees 0.25% plus 0.05% slippage per side (total return / worst drop):
 
 | | 2021 | 2022 | 2023 | 2024 | 2025–26 | 2021–26 |

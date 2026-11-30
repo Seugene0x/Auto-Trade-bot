@@ -270,6 +270,18 @@ def test_a_long_outage_stops_the_run_quietly_and_the_next_run_reports_it(bot):
     assert 'back online' in bot.alerts and 'offline' not in bot.state()
 
 
+def test_alerts_once_when_alpaca_lists_a_new_coin(bot):
+    class Listed(FakeCryptoClient):
+        def get_all_assets(self, req):
+            return super().get_all_assets(req) + [NS(symbol='NEWCOIN/USD', tradable=True)]
+
+    bot.run(FakeCryptoClient(bot.prices))            # first run: learns today's list quietly
+    assert 'new coin on Alpaca' not in bot.alerts
+    bot.run(Listed(bot.prices))
+    bot.run(Listed(bot.prices))
+    assert bot.alerts.count('new coin on Alpaca') == 1 and 'NEWCOIN/USD' in bot.state()['known_coins']
+
+
 def test_a_dry_run_never_blocks_a_real_run(bot):
     def preview():
         with cb.run_lock():                          # the scheduled real run starts mid-preview

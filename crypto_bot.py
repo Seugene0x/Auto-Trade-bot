@@ -285,6 +285,20 @@ def tradable_assets(client):
     return {a.symbol: a for a in assets if a.tradable}
 
 
+def watch_new_coins(assets, state):
+    """Alert once when Alpaca starts listing a coin the bot has never seen. The bot never
+    trades it on its own: backtest it first, then add it to `symbols` in crypto_config.json."""
+    coins = {s for s in assets if s.endswith('/USD')}
+    known = state.get('known_coins')
+    new = sorted(coins - set(known)) if known is not None else []   # the first run just learns the list
+    if new:
+        log.info(f"New on Alpaca: {', '.join(new)}")
+        notify('new coin on Alpaca', {'Coins': ', '.join(new),
+                                      'Before trading it': 'python crypto_bot.py --backtest, then add it to symbols'},
+               color=0x3498DB)
+    state['known_coins'] = sorted(coins | set(known or ()))
+
+
 # --- Orders -----------------------------------------------------------------------------
 
 FINAL = {'filled', 'canceled', 'expired', 'rejected', 'replaced', 'done_for_day'}
@@ -507,6 +521,7 @@ def run():
 
     data_client = network.Retrying(get_data_client(key, secret), log)
     assets = tradable_assets(client)
+    watch_new_coins(assets, state)
     bars = load_bars(data_client, SYMBOLS, now - timedelta(hours=HISTORY_HOURS), now)
     rows = latest_signals(bars)
     prices = latest_prices(data_client, SYMBOLS)
