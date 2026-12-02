@@ -52,11 +52,17 @@ function renderFeed(s) {
 }
 
 function renderCoins(s) {
+  const passed = s.coins.filter((c) => c.verdict === 'pass');
+  mount('passed', passed.length ? coinsTable(s, passed) : el('p', {class: 'empty', text: 'None in the last 7 days. Most graduates fail or are risky.'}));
   if (!s.coins.length) { mount('coins', el('p', {class: 'empty', text: 'No graduates yet. They come every few minutes to an hour, depending on the market.'})); return; }
-  mount('coins', el('table', null,
+  mount('coins', coinsTable(s, s.coins));
+}
+
+function coinsTable(s, coins) {
+  return el('table', null,
     el('thead', null, el('tr', null, ['Coin', 'Graduated', 'Verdict', 'Why', 'Early buyers & creator', 'Liquidity', 'Market cap', 'After 1 h', 'After 24 h', ''].map((c, i) =>
       el('th', {class: i >= 5 && i <= 8 ? 'num' : null, text: c})))),
-    el('tbody', null, s.coins.map((c) => {
+    el('tbody', null, coins.map((c) => {
       const took = c.launched ? ` · took ${age((new Date(c.graduated) - new Date(c.launched)) / 3.6e6)}` : '';
       const when = el('td', {class: 'small', text: `${age(hoursSince(c.graduated))} ago${took}`});
       if (!c.checked) {
@@ -69,7 +75,7 @@ function renderCoins(s) {
         earlyCell(c),
         el('td', {class: 'num', text: compact(c.liquidity)}), el('td', {class: 'num', text: compact(c.market_cap)}),
         changeCell(move(c, '1h')), changeCell(move(c, '24h')), el('td', null, links(c.mint, c.pair, c.x)));
-    }))));
+    })));
 }
 
 function renderX(s) {
