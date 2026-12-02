@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 
 import crypto_bot as cb
 import dashboard
@@ -28,6 +29,7 @@ def fresh(tmp_path, monkeypatch):
                                                 'launches_seen': 0, 'graduations_seen': 0}})
     monkeypatch.setattr(mc, 'FILES_DIR', str(tmp_path))
     monkeypatch.setattr(mc, 'STATE_FILE', str(tmp_path / 'scanner.json'))
+    monkeypatch.delenv('DISCORD_WEBHOOK_URL', raising=False)                     # never post to the real channel
 
 
 # --- Verdicts ---------------------------------------------------------------------------
@@ -69,23 +71,49 @@ def test_liquidity_and_missing_reports():
     assert mc.judge(dict(CLEAN, extensions=['transferFeeConfig']), {'risks': []}, pool())['verdict'] == 'risky'
 
 
+def judged(**facts):
+    return mc.judge(CLEAN, {'risks': []}, pool(), facts)
+
+
+def group(wallets, bought, held):
+    return {'wallets': wallets, 'bought_pct': bought, 'held_pct': held}
+
+
 def test_bundled_launches_are_risky_and_fail_while_the_bundle_still_holds():
-    def judged(wallets, bought, held):
-        return mc.judge(CLEAN, {'risks': []}, pool(), {'wallets': wallets, 'bought_pct': bought, 'held_pct': held})
-    assert judged(1, 15, 0)['verdict'] == 'pass'                                 # the creator's own buy isn't a bundle
-    assert judged(4, 9, 0)['verdict'] == 'pass'
-    v = judged(4, 30, 5)
+    assert judged(bundle=group(1, 15, 0))['verdict'] == 'pass'                    # the creator's own buy isn't a bundle
+    assert judged(bundle=group(4, 9, 0))['verdict'] == 'pass'
+    v = judged(bundle=group(4, 30, 5))
     assert v['verdict'] == 'risky' and v['reasons'][0]['text'].startswith('bundled launch: 4 wallets bought 30%')
-    v = judged(4, 30, 22)
+    v = judged(bundle=group(4, 30, 22))
     assert v['verdict'] == 'fail' and 'still hold 22%' in v['reasons'][0]['text']
-    assert mc.judge(CLEAN, {'risks': []}, pool(), None)['verdict'] == 'pass'      # launch block not traced
+    assert judged(bundle=None)['verdict'] == 'pass'                               # launch block not traced
 
 
-# --- The launch block ---------------------------------------------------------------------
+@pytest.mark.parametrize('facts, why', [
+    ({'snipers': group(9, 40, 16)}, '9 wallets that sniped the first seconds still hold 16%'),
+    ({'funding': {'funder': OTHER, 'wallets': 3, 'traced': 10}}, '3 of the earliest buyers were funded by the same wallet'),
+    ({'creator': {'other_coins': 43, 'last_day': 5}}, 'the creator launched 5 other coins in the last day'),
+    ({'volume': {'trades_1h': 14_638, 'avg_trade_usd': 1.04}}, '14,638 trades in the last hour averaging $1.04'),
+])
+def test_snipers_one_funder_serial_creators_and_faked_volume_are_risky(facts, why):
+    v = judged(**facts)
+    assert v['verdict'] == 'risky' and why in v['reasons'][0]['text']
+
+
+@pytest.mark.parametrize('facts', [
+    {'snipers': group(9, 40, 14)}, {'funding': {'funder': OTHER, 'wallets': 2, 'traced': 10}},
+    {'creator': {'other_coins': 43, 'last_day': 2}}, {'volume': {'trades_1h': 150, 'avg_trade_usd': 1.0}},
+    {'volume': {'trades_1h': 5_000, 'avg_trade_usd': 40.0}}, {'volume': {'trades_1h': 0, 'avg_trade_usd': None}},
+])
+def test_below_the_thresholds_nothing_is_flagged(facts):
+    assert judged(**facts)['verdict'] == 'pass'
+
+
+# --- Early buyers -------------------------------------------------------------------------
 
 def fake_chain(monkeypatch, pages, txs):
     """Solana's RPC answering signature pages by their `before` cursor, and transactions by id."""
-    monkeypatch.setattr(mc, 'rpc', lambda method, params: pages[params[1].get('before')]
+    monkeypatch.setattr(mc, 'rpc', lambda method, params, patient=True: pages[params[1].get('before')]
                         if method == 'getSignaturesForAddress' else txs[params[0]])
 
 
@@ -99,23 +127,96 @@ def tx(signers, pre, post):
 NEWER = [{'signature': f'n{i}', 'slot': 900} for i in range(1000)]
 
 
-def test_launch_block_buys_count_signers_in_the_creation_block_only(monkeypatch):
-    launch = [{'signature': 'buy', 'slot': 100}, {'signature': 'failed', 'slot': 100, 'err': {'code': 1}},
-              {'signature': 'next-block', 'slot': 101}, {'signature': 'create', 'slot': 100}]
-    fake_chain(monkeypatch, {None: NEWER, 'n999': launch},                       # 'failed' and 'next-block' never fetched
+def test_early_buys_split_the_launch_block_from_the_snipers_after_it(monkeypatch):
+    launch = [{'signature': 'too-late', 'slot': 105}, {'signature': 'snipe', 'slot': 103},
+              {'signature': 'buy', 'slot': 100}, {'signature': 'failed', 'slot': 100, 'err': {'code': 1}},
+              {'signature': 'create', 'slot': 100}]
+    fake_chain(monkeypatch, {None: NEWER, 'n999': launch},                       # 'failed' and 'too-late' never fetched
                {'create': tx(['Dev', 'Alt1'], {}, {'Curve': 800, 'Dev': 120, 'Alt1': 80}),
-                'buy': tx(['Alt2'], {'Curve': 800}, {'Curve': 700, 'Alt2': 100})})
-    assert mc.launch_buys(MINT) == {'Dev': 120, 'Alt1': 80, 'Alt2': 100}
+                'buy': tx(['Alt2'], {'Curve': 800}, {'Curve': 700, 'Alt2': 100}),
+                'snipe': tx(['Bot'], {'Curve': 700}, {'Curve': 650, 'Bot': 50})})
+    assert mc.early_buys(MINT) == {'bundle': {'Dev': 120, 'Alt1': 80, 'Alt2': 100}, 'snipers': {'Bot': 50},
+                                   'first_buy': {'Dev': 'create', 'Alt1': 'create', 'Alt2': 'buy', 'Bot': 'snipe'}}
+
+    funders = {'Alt1': 'Boss', 'Alt2': 'Boss', 'Bot': 'Boss', 'Dev': None}
+    traced = []
+    monkeypatch.setattr(mc, 'funder', lambda w, buy: traced.append((w, buy)) or funders[w])
+    fake_chain(monkeypatch, {None: NEWER[:5], 'n999': launch}, {})            # 'Boss' has 5 transactions: not an exchange
+    monkeypatch.setattr(mc, 'early_buys', lambda mint: {'bundle': {'Dev': 120, 'Alt1': 80, 'Alt2': 100},
+                                                        'snipers': {'Bot': 50, 'Dev': 1},
+                                                        'first_buy': {'Dev': 'c', 'Alt1': 'c', 'Alt2': 'b', 'Bot': 's'}})
     rug = {'creator': 'Dev', 'topHolders': [{'owner': 'Dev', 'pct': 12.0}, {'owner': 'Alt2', 'pct': 5.0},
                                             {'owner': 'Curve', 'pct': 40.0}]}
-    assert mc.bundle_report(MINT, 1000, rug) == {'wallets': 3, 'bought_pct': 30.0, 'held_pct': 17.0, 'creator_bought': True}
-    assert mc.bundle_report(MINT, 1000, None)['held_pct'] is None
+    assert mc.early_report(MINT, 1000, rug) == {
+        'bundle': {'wallets': 3, 'bought_pct': 30.0, 'held_pct': 17.0, 'creator_bought': True},
+        'snipers': {'wallets': 2, 'bought_pct': 5.1, 'held_pct': 12.0},
+        'funding': {'funder': 'Boss', 'wallets': 3, 'traced': 4, 'status': 'checked'}}
+    assert traced == [('Dev', 'c'), ('Alt2', 'b'), ('Alt1', 'c'), ('Bot', 's')]  # biggest buyers first, once each
+    assert mc.early_report(MINT, 1000, None)['bundle']['held_pct'] is None
 
 
 def test_a_launch_too_far_back_is_not_traced(monkeypatch):
     monkeypatch.setattr(mc, 'SIGNATURE_PAGES', 2)
     fake_chain(monkeypatch, {None: NEWER, 'n999': NEWER}, {})
-    assert mc.launch_buys(MINT) is None and mc.bundle_report(MINT, 1000, {}) is None
+    assert mc.early_buys(MINT) is None and mc.early_report(MINT, 1000, {}) is None
+
+
+def test_an_exchange_funding_many_wallets_is_not_one_person(monkeypatch):
+    monkeypatch.setattr(mc, 'funder', lambda w, buy: 'Exchange')
+    fake_chain(monkeypatch, {None: NEWER}, {})                                  # 1,000+ transactions
+    assert mc.shared_funder({'A': 's1', 'B': 's2', 'C': 's3'}, {}) == {'funder': None, 'wallets': 0, 'traced': 3,
+                                                                       'status': 'checked'}
+
+
+def test_the_funder_trace_is_capped_and_never_waits_on_a_throttled_rpc(monkeypatch):
+    first_buy = {f'W{i}': f's{i}' for i in range(9)}
+    bought = {f'W{i}': i for i in range(9)}
+    traced = []
+    monkeypatch.setattr(mc, 'funder', lambda w, buy: traced.append(w) or None)
+    assert mc.shared_funder(first_buy, bought)['traced'] == 5 and traced == ['W8', 'W7', 'W6', 'W5', 'W4']
+
+    throttled = requests.HTTPError(response=type('R', (), {'status_code': 429})())
+    monkeypatch.setattr(mc, 'funder', lambda w, buy: (_ for _ in ()).throw(throttled))
+    assert mc.shared_funder(first_buy, bought) == {'funder': None, 'wallets': 0, 'traced': 0, 'status': 'rate-limited'}
+    monkeypatch.setattr(mc, 'FUNDING_BUDGET', -1)
+    assert mc.shared_funder(first_buy, bought)['status'] == 'out of time'
+
+    waits = []                                                                   # funder's own calls don't wait on a 429
+    monkeypatch.setattr(mc.time, 'sleep', waits.append)
+    monkeypatch.setattr(mc.requests, 'post', lambda *a, **kw: type('R', (), {'status_code': 429, 'raise_for_status': lambda self: (_ for _ in ()).throw(throttled)})())
+    with pytest.raises(requests.HTTPError):
+        mc.rpc('getTransaction', [], patient=False)
+    assert waits == []
+
+
+def test_a_wallet_is_traced_to_whoever_topped_it_up_before_its_buy(monkeypatch):
+    spend = {'transaction': {'message': {'instructions': [
+        {'program': 'compute-budget', 'parsed': 'x'},
+        {'program': 'system', 'parsed': {'type': 'transfer', 'info': {'source': 'Wallet', 'destination': 'Curve'}}}]}},
+             'meta': {}}
+    topup = {'transaction': {'message': {'instructions': []}}, 'meta': {'innerInstructions': [{'instructions': [
+        {'program': 'system', 'parsed': {'type': 'transfer', 'info': {'source': OTHER, 'destination': 'Wallet'}}}]}]}}
+    fake_chain(monkeypatch, {'buy': [{'signature': 'swap'}, {'signature': 'topup'}]},
+               {'buy': spend, 'swap': spend, 'topup': topup})
+    assert mc.funder('Wallet', 'buy') == OTHER
+    fake_chain(monkeypatch, {'buy': []}, {'buy': spend})                         # paid with its own SOL
+    assert mc.funder('Wallet', 'buy') is None
+
+
+def test_the_creators_other_launches_are_counted_by_day():
+    rug = {'creatorTokens': [{'mint': 'a', 'createdAt': '2026-12-02T07:52:24.13423181Z'},
+                             {'mint': 'b', 'createdAt': '2026-12-01T13:00:00Z'},
+                             {'mint': 'c', 'createdAt': '2026-11-11T10:08:25Z'},
+                             {'mint': 'd', 'createdAt': 'garbage'}]}
+    assert mc.creator_launches(rug, NOW) == {'other_coins': 4, 'last_day': 2}
+    assert mc.creator_launches({'creatorTokens': None}, NOW) == {'other_coins': 0, 'last_day': 0}
+    assert mc.creator_launches(None, NOW) is None
+
+
+def test_volume_is_read_from_the_pools_last_hour():
+    p = dict(pool(), txns={'h1': {'buys': 7307, 'sells': 7331}}, volume={'h1': 15234.05})
+    assert mc.volume(p) == {'trades_1h': 14_638, 'avg_trade_usd': 1.04}
+    assert mc.volume(None) == {'trades_1h': 0, 'avg_trade_usd': None}
 
 
 def test_rpc_waits_out_rate_limits_and_raises_its_errors(monkeypatch):
@@ -214,7 +315,7 @@ def stub_sources(monkeypatch, prices, rug=None):
     monkeypatch.setattr(mc, 'mint_info', lambda mint: CLEAN)
     monkeypatch.setattr(mc, 'rugcheck', lambda mint: {'risks': [], 'score_normalised': 1, 'markets': [{'lp': {'lpLockedPct': 100}}]}
                         if rug is None else rug)
-    monkeypatch.setattr(mc, 'launch_buys', lambda mint: {})
+    monkeypatch.setattr(mc, 'early_buys', lambda mint: {'bundle': {}, 'snipers': {}, 'first_buy': {}})
     monkeypatch.setattr(mc, 'metadata', lambda uri: {})
 
 
@@ -264,6 +365,31 @@ def test_coins_linking_the_same_x_post_are_flagged_and_tracked(monkeypatch):
     (row,) = s['x_tracker']
     assert row['x']['url'] == 'https://x.com/news/status/123' and [c['mint'] for c in row['coins']] == [OTHER, MINT]
     assert newer['x_shared'] == older['x_shared'] == 1
+
+
+def test_coins_that_pass_are_posted_to_discord_once(monkeypatch):
+    posts = []
+
+    class Ok:
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(mc.requests, 'post', lambda url, json, timeout: posts.append((url, json)) or Ok())
+    stub_sources(monkeypatch, {})
+    monkeypatch.setattr(mc, 'pairs', lambda mints: {m: pool(liquidity=80_000 if m == MINT else 3_000, mint=m) for m in mints})
+    mc.on_message({'txType': 'migrate', 'mint': MINT}, NOW)
+    mc.on_message({'txType': 'migrate', 'mint': OTHER}, NOW)
+    mc.scan_pass(NOW + timedelta(minutes=4))
+    assert posts == []                                                           # no webhook set: nothing sent
+    for c in mc._state['coins'].values():
+        c['checked'] = None
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://discord.example/hook')
+    mc.scan_pass(NOW + timedelta(minutes=5))
+    mc.scan_pass(NOW + timedelta(minutes=6))                                     # already checked: not posted again
+    (url, body), = posts                                                         # the passing coin only
+    embed = body['embeds'][0]
+    assert url == 'https://discord.example/hook' and embed['title'].endswith('FLOKI')
+    assert f'https://axiom.trade/token/{MINT}?chain=sol' in embed['fields'][-1]['value']
 
 
 def test_the_scan_state_survives_a_restart(monkeypatch):

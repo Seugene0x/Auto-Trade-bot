@@ -24,10 +24,20 @@ function coinCell(c) {
   return el('td', null, el('span', {class: 'ticker', text: c.symbol || c.mint.slice(0, 6)}), name);
 }
 
-function launchCell(b) {
-  if (!b) return el('td', {class: 'small muted', text: 'not traced'});
-  return el('td', {class: 'small'}, `${b.bought_pct}% · ${b.wallets} wallet${b.wallets === 1 ? '' : 's'}`,
-    b.held_pct == null ? null : el('div', {class: 'muted', text: `still hold ${b.held_pct}%`}));
+const wallets = (n) => `${n} wallet${n === 1 ? '' : 's'}`;
+const group = (label, g) => `${label}: ${g.bought_pct}% · ${wallets(g.wallets)}` + (g.held_pct == null ? '' : `, hold ${g.held_pct}%`);
+
+function earlyCell(c) {
+  const lines = [];
+  if (c.bundle) lines.push(group('Bundle', c.bundle));
+  if (c.snipers && c.snipers.wallets) lines.push(group('Snipers', c.snipers));
+  if (c.funding && c.funding.wallets) lines.push([`${wallets(c.funding.wallets)} funded by `,
+    link(`https://solscan.io/account/${encodeURIComponent(c.funding.funder)}`, 'one wallet')]);
+  else if (c.funding && c.funding.status && c.funding.status !== 'checked') lines.push(`Funders: ${c.funding.traced} traced, then ${c.funding.status}`);
+  if (c.creator) lines.push(`Creator: ${c.creator.other_coins} other coins, ${c.creator.last_day} in the last day`);
+  if (c.volume && c.volume.avg_trade_usd != null) lines.push(`${c.volume.trades_1h.toLocaleString()} trades in 1 h, avg $${c.volume.avg_trade_usd}`);
+  if (!lines.length) return el('td', {class: 'small muted', text: 'not traced'});
+  return el('td', {class: 'small'}, lines.map((l, i) => el('div', {class: i ? 'muted' : null}, l)));
 }
 
 const move = (c, label) => (c[`price_${label}`] == null || !c.price_checked ? null : (c[`price_${label}`] / c.price_checked - 1) * 100);
@@ -44,7 +54,7 @@ function renderFeed(s) {
 function renderCoins(s) {
   if (!s.coins.length) { mount('coins', el('p', {class: 'empty', text: 'No graduates yet. They come every few minutes to an hour, depending on the market.'})); return; }
   mount('coins', el('table', null,
-    el('thead', null, el('tr', null, ['Coin', 'Graduated', 'Verdict', 'Why', 'Launch block', 'Liquidity', 'Market cap', 'After 1 h', 'After 24 h', ''].map((c, i) =>
+    el('thead', null, el('tr', null, ['Coin', 'Graduated', 'Verdict', 'Why', 'Early buyers & creator', 'Liquidity', 'Market cap', 'After 1 h', 'After 24 h', ''].map((c, i) =>
       el('th', {class: i >= 5 && i <= 8 ? 'num' : null, text: c})))),
     el('tbody', null, s.coins.map((c) => {
       const took = c.launched ? ` · took ${age((new Date(c.graduated) - new Date(c.launched)) / 3.6e6)}` : '';
@@ -56,7 +66,7 @@ function renderCoins(s) {
       return el('tr', null, coinCell(c), when,
         el('td', null, el('span', {class: 'verdict'}, icon(level), label)),
         el('td', {class: 'small'}, c.reasons.length ? c.reasons.map((r) => el('div', {class: r.level === 'fail' ? 'reason-fail' : null, text: r.text})) : 'No red flags found'),
-        launchCell(c.bundle),
+        earlyCell(c),
         el('td', {class: 'num', text: compact(c.liquidity)}), el('td', {class: 'num', text: compact(c.market_cap)}),
         changeCell(move(c, '1h')), changeCell(move(c, '24h')), el('td', null, links(c.mint, c.pair, c.x)));
     }))));
