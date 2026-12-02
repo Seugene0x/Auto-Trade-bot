@@ -1,7 +1,7 @@
 'use strict';
 /* The Memecoins page. Helpers ($, el, mount, price, pct, tiny, compact, age...) come from common.js. */
 
-const AXIOM = null;   // e.g. (pair, mint) => `https://axiom.trade/...` once its link format is confirmed
+const axiom = (mint) => `https://axiom.trade/token/${encodeURIComponent(mint)}?chain=sol`;   // Axiom links by coin address
 const VERDICT = {pass: ['good', 'Passes the basic checks'], risky: ['warning', 'Risky'], fail: ['critical', 'Fails']};
 const hoursSince = (iso) => (Date.now() - new Date(iso)) / 3.6e6;
 const link = (href, text) => el('a', {href, target: '_blank', rel: 'noopener noreferrer', text});
@@ -9,7 +9,7 @@ const link = (href, text) => el('a', {href, target: '_blank', rel: 'noopener nor
 function links(mint, pair) {
   const m = encodeURIComponent(mint);
   return el('div', {class: 'links small'},
-    AXIOM ? [link(AXIOM(pair, mint), 'Axiom'), ' · '] : null,
+    link(axiom(mint), 'Axiom'), ' · ',
     link(`https://dexscreener.com/solana/${pair ? encodeURIComponent(pair) : m}`, 'Chart'), ' · ',
     link(`https://rugcheck.xyz/tokens/${m}`, 'RugCheck'), ' · ',
     link(`https://solscan.io/token/${m}`, 'Solscan'));
@@ -68,7 +68,8 @@ function renderLaunches(s) {
     el('tbody', null, s.launches.map((l) => el('tr', null, coinCell(l),
       el('td', {class: 'small', text: `${age(hoursSince(l.time))} ago`}),
       el('td', {class: 'num', text: `${l.market_cap_sol} SOL`}),
-      el('td', null, el('div', {class: 'links small'}, link(`https://pump.fun/coin/${encodeURIComponent(l.mint)}`, 'pump.fun'), ' · ',
+      el('td', null, el('div', {class: 'links small'}, link(axiom(l.mint), 'Axiom'), ' · ',
+        link(`https://pump.fun/coin/${encodeURIComponent(l.mint)}`, 'pump.fun'), ' · ',
         link(`https://rugcheck.xyz/tokens/${encodeURIComponent(l.mint)}`, 'RugCheck'))))))));
 }
 

@@ -263,7 +263,7 @@ The authorities and extensions come straight from Solana's public RPC, the risk 
 
 Why these checks: Solidus Labs found 98.6% of pump.fun tokens from Jan 2024 to Mar 2025 ended as rug pulls or pump-and-dumps (pump.fun disputes the figure), and research on Solana rug pulls found most last less than a day. Research on pump.fun launches found that the ones that didn't fail filled their bonding curve more slowly, with more buyers and smaller average buys, which is why the page shows how long each coin took to graduate. It doesn't check for bundled launches, the creator's past rugs or faked volume; look for those on RugCheck, Solscan or Bubblemaps.
 
-[Axiom](https://axiom.trade) has no public API, and its unofficial ones log in as your account, so the scanner doesn't use it. Each coin links to its chart, RugCheck and Solscan pages instead.
+[Axiom](https://axiom.trade) has no public API, and its unofficial ones log in as your account, so the scanner doesn't read from it. Every coin, launches included, links to its Axiom page (`axiom.trade/token/<coin address>?chain=sol`), its chart, RugCheck and Solscan.
 
 ---
 
@@ -557,9 +557,9 @@ Prints a full performance report to the terminal and generates `performance.html
 
 **Memecoins page** (`/memecoins`, the third tab in the header). Watch only:
 - **Memecoin scanner:** whether the pump.fun feed is connected, and how many launches and graduations it has seen.
-- **Graduated coins, checked:** each graduate's verdict with every reason, liquidity, market cap, its move 1 and 24 hours after the check, and links to its chart, RugCheck and Solscan.
+- **Graduated coins, checked:** each graduate's verdict with every reason, liquidity, market cap, its move 1 and 24 hours after the check, and links to its Axiom page, chart, RugCheck and Solscan.
 - **Do the checks work?** each verdict's median move and the share of its coins that died.
-- **Newest launches:** straight from pump.fun, unchecked.
+- **Newest launches:** straight from pump.fun, unchecked, each with an Axiom link.
 - **Memecoins on Alpaca:** BONK, PEPE, SHIB, TRUMP and WIF, with a 7-day chart.
 
 Light and dark mode follow the system setting. The server only answers requests addressed to `localhost`, and only its own page can start a run (a JSON POST checked against the page's origin), so another website open in your browser can't read the account or trigger orders.
