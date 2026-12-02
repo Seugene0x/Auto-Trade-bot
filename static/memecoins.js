@@ -31,6 +31,8 @@ function earlyCell(c) {
   const lines = [];
   if (c.bundle) lines.push(group('Bundle', c.bundle));
   if (c.snipers && c.snipers.wallets) lines.push(group('Snipers', c.snipers));
+  if (c.holdings && c.holdings.insiders_pct) lines.push(`Insiders: ${wallets(c.holdings.insider_wallets)} hold ${c.holdings.insiders_pct}%`);
+  if (c.holdings && c.holdings.creator_pct) lines.push(`Creator still holds ${c.holdings.creator_pct}%`);
   if (c.funding && c.funding.wallets) lines.push([`${wallets(c.funding.wallets)} funded by `,
     link(`https://solscan.io/account/${encodeURIComponent(c.funding.funder)}`, 'one wallet')]);
   else if (c.funding && c.funding.status && c.funding.status !== 'checked') lines.push(`Funders: ${c.funding.traced} traced, then ${c.funding.status}`);

@@ -79,6 +79,10 @@ def group(wallets, bought, held):
     return {'wallets': wallets, 'bought_pct': bought, 'held_pct': held}
 
 
+def held(creator=0, insiders=0, wallets=0):
+    return {'creator_pct': creator, 'insiders_pct': insiders, 'insider_wallets': wallets}
+
+
 def test_bundled_launches_are_risky_and_fail_while_the_bundle_still_holds():
     assert judged(bundle=dict(group(1, 15, 0), creator_bought=True))['verdict'] == 'pass'   # the creator's own buy isn't a bundle
     v = judged(bundle=dict(group(1, 38.8, 0), creator_bought=False))              # one other wallet is
@@ -96,6 +100,8 @@ def test_bundled_launches_are_risky_and_fail_while_the_bundle_still_holds():
     ({'funding': {'funder': OTHER, 'wallets': 3, 'traced': 10}}, '3 of the earliest buyers were funded by the same wallet'),
     ({'creator': {'other_coins': 43, 'last_day': 5}}, 'the creator launched 5 other coins in the last day'),
     ({'volume': {'trades_1h': 14_638, 'avg_trade_usd': 1.04}}, '14,638 trades in the last hour averaging $1.04'),
+    ({'holdings': held(creator=6.0)}, 'the creator still holds 6.0%'),
+    ({'holdings': held(insiders=12.5, wallets=9)}, '9 wallets RugCheck links by transfers still hold 12.5% of the supply'),
 ])
 def test_snipers_one_funder_serial_creators_and_faked_volume_are_risky(facts, why):
     v = judged(**facts)
@@ -106,9 +112,31 @@ def test_snipers_one_funder_serial_creators_and_faked_volume_are_risky(facts, wh
     {'snipers': group(9, 40, 14)}, {'funding': {'funder': OTHER, 'wallets': 2, 'traced': 10}},
     {'creator': {'other_coins': 43, 'last_day': 2}}, {'volume': {'trades_1h': 150, 'avg_trade_usd': 1.0}},
     {'volume': {'trades_1h': 5_000, 'avg_trade_usd': 40.0}}, {'volume': {'trades_1h': 0, 'avg_trade_usd': None}},
+    {'holdings': held(creator=4.9, insiders=9.8, wallets=5)}, {'holdings': None},
 ])
 def test_below_the_thresholds_nothing_is_flagged(facts):
     assert judged(**facts)['verdict'] == 'pass'
+
+
+def test_insiders_still_holding_20_percent_fail():
+    v = judged(holdings=held(insiders=79.6, wallets=12))
+    assert v['verdict'] == 'fail' and v['reasons'][0]['text'] == \
+        '12 wallets RugCheck links by transfers still hold 79.6%: they can dump it on you'
+
+
+def test_creator_and_insider_holdings_are_read_from_rugcheck():
+    rug = {'creatorBalance': 50_000, 'insiderNetworks': [{'size': 4, 'currentHolding': 120_000},
+                                                         {'size': 5, 'currentHolding': 'junk'}, 'junk']}
+    assert mc.holdings(rug, 1_000_000) == {'creator_pct': 5.0, 'insiders_pct': 12.0, 'insider_wallets': 9}
+    assert mc.holdings({}, 1_000_000) == {'creator_pct': 0.0, 'insiders_pct': 0.0, 'insider_wallets': 0}
+    assert mc.holdings(None, 1_000_000) is None and mc.holdings(rug, 0) is None
+
+
+def test_the_scorecard_skips_coins_already_dead_at_the_check():
+    alive = {'verdict': 'fail', 'liquidity': 9_000, 'price_checked': 1.0, 'price_1h': 0.05}
+    dead = {'verdict': 'fail', 'liquidity': 40, 'price_checked': 1.0, 'price_1h': 1.0}
+    fail = {r['verdict']: r for r in mc.scorecard([alive, dead])}['fail']
+    assert fail['coins'] == 2 and fail['1h'] == {'scored': 1, 'median_pct': -95.0, 'dead_pct': 100}
 
 
 # --- Early buyers -------------------------------------------------------------------------

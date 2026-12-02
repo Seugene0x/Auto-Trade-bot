@@ -44,7 +44,7 @@
   </section>
 
   <section class="card">
-    <div class="card-head"><div><h2>Do the checks work?</h2><p class="sub">How each verdict's coins did after their check. A handful of coins proves nothing; give it a few hundred.</p></div></div>
+    <div class="card-head"><div><h2>Do the checks work?</h2><p class="sub">How each verdict's coins did after their check. Coins with under $5K of liquidity at the check aren't scored: most were already dead, so they can't fall further. A handful of coins proves nothing; give it a few hundred.</p></div></div>
     <div class="table-wrap" id="scorecard"></div>
   </section>
 
@@ -69,6 +69,8 @@
       <li><strong>Bundled launch:</strong> wallets that bought in the same block the coin was created in. Nobody else can see a coin before that block, so these buys were almost always sent with the creator's: one person posing as many early buyers. Any wallet besides the creator's in that block, with the block buying 10%+, is risky (the creator's own first buy doesn't count); if they still hold 20%+, it fails, because they can sell it all on you. Fast sniper bots can land in that block too, so treat it as a strong hint, not proof. "Still hold" counts only RugCheck's top holders.</li>
       <li><strong>Snipers:</strong> wallets that bought in the 4 blocks (about 1.6 seconds) after the launch block. Bots that buy that fast usually sell within minutes; if they still hold 15%+, it's risky.</li>
       <li><strong>One funder:</strong> the 5 biggest early buyers are traced to whoever sent them SOL just before their buy. If 3+ were topped up by the same wallet, it's one person posing as many: risky. Wallets with 1,000+ transactions (exchanges) don't count as funders, since they fund thousands of strangers. It only catches simple setups (bundlers reusing wallets that already hold SOL slip through), and it stops after a minute or when Solana's free connection gets busy.</li>
+      <li><strong>Insiders:</strong> wallets RugCheck links to each other by transfers. If they still hold 10%+ of the supply it's risky; 20%+ fails, because they can sell it all on you.</li>
+      <li><strong>Creator still holding:</strong> 5%+ is risky. In a study of pump.fun rug pulls, about two-thirds were the creator selling their own coins.</li>
       <li><strong>Serial launcher:</strong> RugCheck lists the creator's other coins. 3+ in the last day is risky: people who launch that often are farming quick dumps.</li>
       <li><strong>Faked volume:</strong> 200+ trades in an hour averaging under $5 is risky. Bots trading with themselves make a coin look busy so it climbs trending lists. Real trading bots also make small trades, so it's a hint, not proof.</li>
       <li><strong>Shared X link:</strong> another coin checked this week links the same X account, post or community. Risky: a copycat, or an account recycled from an earlier launch.</li>

@@ -68,7 +68,9 @@ FUNDING_BUDGET = 60                    # seconds per coin for that; when it's up
 SAME_FUNDER = 3                        # this many early wallets funded by one wallet: risky
 SERIAL_LAUNCHES = 3                    # the creator launched this many other coins in a day: risky
 WASH_TRADES, WASH_AVG_USD = 200, 5     # 200+ trades in an hour averaging under $5: faked volume
-OLD_POOL = timedelta(days=1)           # main pool opened this long before the "graduation": an old coin's extra pool
+CREATOR_HELD_PCT = 5                   # the creator still holds this much: risky
+INSIDER_PCT, INSIDER_FAIL_PCT = 10, 20 # wallets RugCheck links by transfers still hold this much: risky; this much: fail
+OLD_POOL = timedelta(days=1)         # main pool opened this long before the "graduation": an old coin's extra pool
 MINT = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')    # base58: anything else never goes into a URL
 X_URL = re.compile(r'https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/'
                    r'(?:i/communities/(\d{1,25})|([A-Za-z0-9_]{1,15})(?:/status/(\d{1,25}))?)/?(?:\?.*)?')
@@ -262,6 +264,18 @@ def early_report(mint, supply, rug):
             'snipers': group(buys['snipers']), 'funding': shared_funder(buys['first_buy'], bought)}
 
 
+def holdings(rug, supply):
+    """What the creator and RugCheck's insider networks (wallets it links by transfers) still
+    hold, in % of supply. None without a RugCheck report."""
+    if rug is None or not supply:
+        return None
+    num = lambda v: v if isinstance(v, (int, float)) else 0
+    nets = [n for n in rug.get('insiderNetworks') or [] if isinstance(n, dict)]
+    return {'creator_pct': round(num(rug.get('creatorBalance')) / supply * 100, 1),
+            'insiders_pct': round(sum(num(n.get('currentHolding')) for n in nets) / supply * 100, 1),
+            'insider_wallets': sum(int(num(n.get('size'))) for n in nets)}
+
+
 def creator_launches(rug, now):
     """The creator's other coins per RugCheck: how many in all, and in the day before `now`."""
     tokens = [t for t in (rug or {}).get('creatorTokens') or [] if isinstance(t, dict)]
@@ -360,7 +374,7 @@ def _wallets(n):
 
 def judge(info, rug, pool, facts=None):
     """Verdict and reasons from the sources. `facts` holds what check() worked out (bundle,
-    snipers, funding, creator, volume, x, x_shared). Pure, so the tests can pin every rule."""
+    snipers, funding, creator, holdings, volume, x, x_shared). Pure, so the tests can pin every rule."""
     facts = facts or {}
     hard, soft = [], []
     if info['mint_authority']:
@@ -394,6 +408,14 @@ def judge(info, rug, pool, facts=None):
         soft.append(f"{_wallets(snipers['wallets'])} that sniped the first seconds still hold {snipers['held_pct']}%")
     if funding and funding['wallets'] >= SAME_FUNDER:
         soft.append(f"{funding['wallets']} of the earliest buyers were funded by the same wallet: one person posing as many")
+    held = facts.get('holdings')
+    insiders = held and f"{_wallets(held['insider_wallets'])} RugCheck links by transfers still hold {held['insiders_pct']}%"
+    if held and held['insiders_pct'] >= INSIDER_FAIL_PCT:
+        hard.append(f'{insiders}: they can dump it on you')
+    elif held and held['insiders_pct'] >= INSIDER_PCT:
+        soft.append(f'{insiders} of the supply')
+    if held and held['creator_pct'] >= CREATOR_HELD_PCT:
+        soft.append(f"the creator still holds {held['creator_pct']}%: most rugs are the creator selling")
     creator = facts.get('creator')
     if creator and creator['last_day'] >= SERIAL_LAUNCHES:
         soft.append(f"serial launcher: the creator launched {creator['last_day']} other coins in the last day")
@@ -417,7 +439,7 @@ def check(coin, pool, now, x_seen=None):
     info = mint_info(coin['mint'])
     x = x_link(metadata(((rug or {}).get('tokenMeta') or {}).get('uri')).get('twitter'))
     facts = dict(early_report(coin['mint'], info.get('supply'), rug) or {'bundle': None, 'snipers': None, 'funding': None},
-                 creator=creator_launches(rug, now), volume=volume(pool), x=x)
+                 creator=creator_launches(rug, now), holdings=holdings(rug, info.get('supply')), volume=volume(pool), x=x)
     out = judge(info, rug, pool, dict(facts, x_shared=(x_seen or {}).get(x['key'], []) if x else []))
     out.update(facts)
     base = (pool or {}).get('baseToken') or {}
@@ -516,14 +538,16 @@ def scan_pass(now):
 
 
 def scorecard(coins):
-    """How each verdict's coins did after their check: median change and the share that died."""
+    """How each verdict's coins did after their check: median change and the share that died.
+    Coins under MIN_LIQUIDITY at the check aren't scored: most were already dead and can't fall further."""
     rows = []
     for verdict in ('pass', 'risky', 'fail'):
         group = [c for c in coins if c.get('verdict') == verdict]
         row = {'verdict': verdict, 'coins': len(group)}
         for label in CHECKPOINTS:
             moves = [c[f'price_{label}'] / c['price_checked'] - 1 for c in group
-                     if c.get(f'price_{label}') is not None and c.get('price_checked')]
+                     if c.get(f'price_{label}') is not None and c.get('price_checked')
+                     and (c.get('liquidity') or 0) >= MIN_LIQUIDITY]
             row[label] = {'scored': len(moves), 'median_pct': round(median(moves) * 100, 1) if moves else None,
                           'dead_pct': round(sum(m <= -0.9 for m in moves) / len(moves) * 100) if moves else None}
         rows.append(row)
