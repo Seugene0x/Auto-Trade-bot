@@ -68,6 +68,7 @@ FUNDING_BUDGET = 60                    # seconds per coin for that; when it's up
 SAME_FUNDER = 3                        # this many early wallets funded by one wallet: risky
 SERIAL_LAUNCHES = 3                    # the creator launched this many other coins in a day: risky
 WASH_TRADES, WASH_AVG_USD = 200, 5     # 200+ trades in an hour averaging under $5: faked volume
+OLD_POOL = timedelta(days=1)           # main pool opened this long before the "graduation": an old coin's extra pool
 MINT = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')    # base58: anything else never goes into a URL
 X_URL = re.compile(r'https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/'
                    r'(?:i/communities/(\d{1,25})|([A-Za-z0-9_]{1,15})(?:/status/(\d{1,25}))?)/?(?:\?.*)?')
@@ -386,7 +387,7 @@ def judge(info, rug, pool, facts=None):
         if (bundle['held_pct'] or 0) >= BUNDLE_HELD_PCT:
             hard.append(f"{_wallets(bundle['wallets'])} that bought in the launch block still hold "
                         f"{bundle['held_pct']}%: they can dump it on you")
-        elif bundle['wallets'] > 1 and bundle['bought_pct'] >= BUNDLE_PCT:
+        elif bundle['wallets'] > bool(bundle.get('creator_bought')) and bundle['bought_pct'] >= BUNDLE_PCT:   # the creator's own buy alone isn't a bundle
             soft.append(f"bundled launch: {_wallets(bundle['wallets'])} bought {bundle['bought_pct']}% of the "
                         f"supply in the block it was created")
     if snipers and (snipers['held_pct'] or 0) >= SNIPER_HELD_PCT:
@@ -470,6 +471,15 @@ def scan_pass(now):
             pools, due = {}, []
         for c in due:
             pool = pools.get(c['mint'])
+            # shortcut: DexScreener names only the main pool, so an old coin whose new pool becomes the main one slips through
+            opened = (pool or {}).get('pairCreatedAt')
+            if isinstance(opened, (int, float)) and datetime.fromisoformat(c['graduated']) - \
+                    datetime.fromtimestamp(opened / 1000, timezone.utc) > OLD_POOL:
+                log.info(f"{c['mint']} has traded since {datetime.fromtimestamp(opened / 1000, timezone.utc):%b %d}: "
+                         f"an old coin opening another pool, not a graduate")
+                with _lock:
+                    _state['coins'].pop(c['mint'], None)
+                continue
             if pool is None and now - datetime.fromisoformat(c['graduated']) < GIVE_UP:
                 continue                                         # no pool listed yet
             try:

@@ -80,7 +80,9 @@ def group(wallets, bought, held):
 
 
 def test_bundled_launches_are_risky_and_fail_while_the_bundle_still_holds():
-    assert judged(bundle=group(1, 15, 0))['verdict'] == 'pass'                    # the creator's own buy isn't a bundle
+    assert judged(bundle=dict(group(1, 15, 0), creator_bought=True))['verdict'] == 'pass'   # the creator's own buy isn't a bundle
+    v = judged(bundle=dict(group(1, 38.8, 0), creator_bought=False))              # one other wallet is
+    assert v['verdict'] == 'risky' and v['reasons'][0]['text'].startswith('bundled launch: 1 wallet bought 38.8%')
     assert judged(bundle=group(4, 9, 0))['verdict'] == 'pass'
     v = judged(bundle=group(4, 30, 5))
     assert v['verdict'] == 'risky' and v['reasons'][0]['text'].startswith('bundled launch: 4 wallets bought 30%')
@@ -338,6 +340,16 @@ def test_a_graduate_is_checked_after_the_delay_then_priced_at_1_and_24_hours(mon
     assert card['pass']['1h']['median_pct'] == 50.0 and card['pass']['24h']['dead_pct'] == 100
     mc.scan_pass(NOW + timedelta(days=8))
     assert mc.snapshot()['coins'] == []                                          # a week later it's dropped
+
+
+@pytest.mark.parametrize('pool_age, kept', [(timedelta(days=52), False), (timedelta(minutes=1), True)])
+def test_an_old_coin_opening_another_pool_isnt_a_graduate(monkeypatch, pool_age, kept):
+    stub_sources(monkeypatch, {MINT: 0.002})
+    main = dict(pool(), pairCreatedAt=int((NOW - pool_age).timestamp() * 1000))
+    monkeypatch.setattr(mc, 'pairs', lambda mints: {MINT: main})
+    mc.on_message({'txType': 'migrate', 'mint': MINT}, NOW)
+    mc.scan_pass(NOW + timedelta(minutes=4))
+    assert [c['checked'] is not None for c in mc.snapshot()['coins']] == ([True] if kept else [])
 
 
 def test_no_pool_yet_is_retried_and_after_30_minutes_fails(monkeypatch):
