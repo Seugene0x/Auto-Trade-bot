@@ -12,7 +12,8 @@ import memecoins as mc
 
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
 MINT, OTHER = 'Bi7jvVurRrnQ5Ca9pgPUQzELcpS4mkM4skLcwie9pump', '22kTZpQYMe4NcdsTwE3JJoqGXdWRGiRRVidfiDFopump'
-CLEAN = {'mint_authority': None, 'freeze_authority': None, 'extensions': ['metadataPointer'], 'program': 'Token-2022'}
+CLEAN = {'mint_authority': None, 'freeze_authority': None, 'extensions': ['metadataPointer'], 'program': 'Token-2022',
+         'supply': 1000}
 
 
 def pool(liquidity=80_000, price='0.002', mint=MINT):
@@ -68,6 +69,128 @@ def test_liquidity_and_missing_reports():
     assert mc.judge(dict(CLEAN, extensions=['transferFeeConfig']), {'risks': []}, pool())['verdict'] == 'risky'
 
 
+def test_bundled_launches_are_risky_and_fail_while_the_bundle_still_holds():
+    def judged(wallets, bought, held):
+        return mc.judge(CLEAN, {'risks': []}, pool(), {'wallets': wallets, 'bought_pct': bought, 'held_pct': held})
+    assert judged(1, 15, 0)['verdict'] == 'pass'                                 # the creator's own buy isn't a bundle
+    assert judged(4, 9, 0)['verdict'] == 'pass'
+    v = judged(4, 30, 5)
+    assert v['verdict'] == 'risky' and v['reasons'][0]['text'].startswith('bundled launch: 4 wallets bought 30%')
+    v = judged(4, 30, 22)
+    assert v['verdict'] == 'fail' and 'still hold 22%' in v['reasons'][0]['text']
+    assert mc.judge(CLEAN, {'risks': []}, pool(), None)['verdict'] == 'pass'      # launch block not traced
+
+
+# --- The launch block ---------------------------------------------------------------------
+
+def fake_chain(monkeypatch, pages, txs):
+    """Solana's RPC answering signature pages by their `before` cursor, and transactions by id."""
+    monkeypatch.setattr(mc, 'rpc', lambda method, params: pages[params[1].get('before')]
+                        if method == 'getSignaturesForAddress' else txs[params[0]])
+
+
+def tx(signers, pre, post):
+    balances = lambda held: [{'mint': MINT, 'owner': o, 'uiTokenAmount': {'amount': str(a)}} for o, a in held.items()]
+    keys = [{'pubkey': s, 'signer': True} for s in signers] + [{'pubkey': 'Curve', 'signer': False}]
+    return {'transaction': {'message': {'accountKeys': keys}},
+            'meta': {'preTokenBalances': balances(pre), 'postTokenBalances': balances(post)}}
+
+
+NEWER = [{'signature': f'n{i}', 'slot': 900} for i in range(1000)]
+
+
+def test_launch_block_buys_count_signers_in_the_creation_block_only(monkeypatch):
+    launch = [{'signature': 'buy', 'slot': 100}, {'signature': 'failed', 'slot': 100, 'err': {'code': 1}},
+              {'signature': 'next-block', 'slot': 101}, {'signature': 'create', 'slot': 100}]
+    fake_chain(monkeypatch, {None: NEWER, 'n999': launch},                       # 'failed' and 'next-block' never fetched
+               {'create': tx(['Dev', 'Alt1'], {}, {'Curve': 800, 'Dev': 120, 'Alt1': 80}),
+                'buy': tx(['Alt2'], {'Curve': 800}, {'Curve': 700, 'Alt2': 100})})
+    assert mc.launch_buys(MINT) == {'Dev': 120, 'Alt1': 80, 'Alt2': 100}
+    rug = {'creator': 'Dev', 'topHolders': [{'owner': 'Dev', 'pct': 12.0}, {'owner': 'Alt2', 'pct': 5.0},
+                                            {'owner': 'Curve', 'pct': 40.0}]}
+    assert mc.bundle_report(MINT, 1000, rug) == {'wallets': 3, 'bought_pct': 30.0, 'held_pct': 17.0, 'creator_bought': True}
+    assert mc.bundle_report(MINT, 1000, None)['held_pct'] is None
+
+
+def test_a_launch_too_far_back_is_not_traced(monkeypatch):
+    monkeypatch.setattr(mc, 'SIGNATURE_PAGES', 2)
+    fake_chain(monkeypatch, {None: NEWER, 'n999': NEWER}, {})
+    assert mc.launch_buys(MINT) is None and mc.bundle_report(MINT, 1000, {}) is None
+
+
+def test_rpc_waits_out_rate_limits_and_raises_its_errors(monkeypatch):
+    replies = iter([(429, {}), (200, {'result': 7}), (200, {'error': {'message': 'nope'}})])
+
+    class Reply:
+        def __init__(self, code, body):
+            self.status_code, self.body = code, body
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.body
+
+    monkeypatch.setattr(mc.requests, 'post', lambda *a, **kw: Reply(*next(replies)))
+    monkeypatch.setattr(mc.time, 'sleep', lambda s: None)
+    assert mc.rpc('getSlot', []) == 7
+    with pytest.raises(ValueError, match='nope'):
+        mc.rpc('getSlot', [])
+
+
+# --- X links ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('url, kind, key, clean', [
+    ('https://x.com/Kenzkxz/status/2128022571425701994', 'post', 'post/2128022571425701994',
+     'https://x.com/Kenzkxz/status/2128022571425701994'),
+    ('https://twitter.com/SomeCoin?s=20', 'account', 'somecoin', 'https://x.com/SomeCoin'),
+    ('https://x.com/i/communities/1900000000000000001/', 'community', 'community/1900000000000000001',
+     'https://x.com/i/communities/1900000000000000001'),
+])
+def test_x_links_are_read_and_rebuilt_clean(url, kind, key, clean):
+    x = mc.x_link(url)
+    assert (x['kind'], x['key'], x['url']) == (kind, key, clean)
+
+
+@pytest.mark.parametrize('junk', ['', None, 42, 'javascript:alert(1)', 'https://evil.io/x.com/a',
+                                  'https://x.com.evil.io/a', 'https://x.com/a/b/c'])
+def test_junk_x_links_are_ignored(junk):
+    assert mc.x_link(junk) is None
+
+
+def test_metadata_is_fetched_only_from_public_https_and_ipfs_through_a_gateway(monkeypatch):
+    fetched = []
+
+    class Reply:
+        is_redirect, headers = False, {}
+
+        class raw:
+            read = staticmethod(lambda n, decode_content=False: b'{"twitter": "https://x.com/coin"}')
+
+        def raise_for_status(self):
+            pass
+
+    class Redirect(Reply):
+        is_redirect = True
+
+        def __init__(self, to):
+            self.headers = {'location': to}
+
+    hops = {'https://arweave.example/abc': Redirect('https://sub.arweave.example/abc'),
+            'https://sneaky.example/m.json': Redirect('http://127.0.0.1:5001/api/crypto/account')}
+    monkeypatch.setattr(mc.requests, 'get', lambda url, **kw: fetched.append(url) or hops.get(url, Reply()))
+    for bad in (None, 'http://example.com/m.json', 'https://127.0.0.1/m.json', 'https://[::1]/m.json',
+                'https://localhost/m.json', 'file:///etc/passwd'):
+        assert mc.metadata(bad) == {}
+    assert fetched == []
+    cid = 'QmVqV97mqfYmb9rcCdHJBnQ7i2b8A7LRjPz3jcn7TJcBmC'
+    assert mc.metadata(f'https://ipfs.io/ipfs/{cid}') == {'twitter': 'https://x.com/coin'}
+    assert fetched == [f'https://gateway.pinata.cloud/ipfs/{cid}']
+    assert mc.metadata('https://arweave.example/abc') == {'twitter': 'https://x.com/coin'}   # redirect followed
+    assert mc.metadata('https://sneaky.example/m.json') == {}                                 # ...but not to this Mac
+    assert fetched[-1] == 'https://sneaky.example/m.json'
+
+
 # --- The feed ---------------------------------------------------------------------------
 
 def test_launches_and_graduations_are_recorded_and_junk_ignored():
@@ -89,7 +212,10 @@ def stub_sources(monkeypatch, prices, rug=None):
     """DexScreener answers from `prices` ({mint: price, or absent for no pool}); RPC and RugCheck are clean."""
     monkeypatch.setattr(mc, 'pairs', lambda mints: {m: pool(price=str(prices[m]), mint=m) for m in mints if m in prices})
     monkeypatch.setattr(mc, 'mint_info', lambda mint: CLEAN)
-    monkeypatch.setattr(mc, 'rugcheck', lambda mint: {'risks': [], 'score_normalised': 1, 'lpLockedPct': 100} if rug is None else rug)
+    monkeypatch.setattr(mc, 'rugcheck', lambda mint: {'risks': [], 'score_normalised': 1, 'markets': [{'lp': {'lpLockedPct': 100}}]}
+                        if rug is None else rug)
+    monkeypatch.setattr(mc, 'launch_buys', lambda mint: {})
+    monkeypatch.setattr(mc, 'metadata', lambda uri: {})
 
 
 def test_a_graduate_is_checked_after_the_delay_then_priced_at_1_and_24_hours(monkeypatch):
@@ -121,6 +247,23 @@ def test_no_pool_yet_is_retried_and_after_30_minutes_fails(monkeypatch):
     mc.scan_pass(NOW + timedelta(minutes=31))
     c = mc.snapshot()['coins'][0]
     assert c['verdict'] == 'fail' and 'liquidity' in c['reasons'][0]['text'] and c['price_checked'] is None
+
+
+def test_coins_linking_the_same_x_post_are_flagged_and_tracked(monkeypatch):
+    stub_sources(monkeypatch, {MINT: 0.002, OTHER: 0.001})
+    monkeypatch.setattr(mc, 'metadata', lambda uri: {'twitter': 'https://x.com/news/status/123'})
+    mc.on_message({'txType': 'migrate', 'mint': MINT}, NOW)
+    mc.scan_pass(NOW + timedelta(minutes=4))
+    mc.on_message({'txType': 'migrate', 'mint': OTHER}, NOW + timedelta(minutes=5))
+    mc.scan_pass(NOW + timedelta(minutes=9))
+    s = mc.snapshot()
+    newer, older = s['coins']
+    assert older['verdict'] == 'pass' and older['bundle'] == {'wallets': 0, 'bought_pct': 0.0, 'held_pct': 0,
+                                                              'creator_bought': False}
+    assert newer['verdict'] == 'risky' and '1 other coin this week link the same X post' in newer['reasons'][0]['text']
+    (row,) = s['x_tracker']
+    assert row['x']['url'] == 'https://x.com/news/status/123' and [c['mint'] for c in row['coins']] == [OTHER, MINT]
+    assert newer['x_shared'] == older['x_shared'] == 1
 
 
 def test_the_scan_state_survives_a_restart(monkeypatch):

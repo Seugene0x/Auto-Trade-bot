@@ -34,6 +34,11 @@
   </section>
 
   <section class="card">
+    <div class="card-head"><div><h2>X tracker</h2><p class="sub">The X account, post or community each graduate links, most-shared first. When several coins point at the same post they're racing to be "the" coin for one story, and most are copycats; several coins on one account usually means it's recycled from earlier launches.</p></div></div>
+    <div class="table-wrap" id="x-tracker"><p class="empty">Loading…</p></div>
+  </section>
+
+  <section class="card">
     <div class="card-head"><div><h2>Do the checks work?</h2><p class="sub">How each verdict's coins did after their check. A handful of coins proves nothing; give it a few hundred.</p></div></div>
     <div class="table-wrap" id="scorecard"></div>
   </section>
@@ -56,7 +61,9 @@
       <li><strong>Token-2022 extras</strong> (transfer hook, permanent delegate, pausable): can block sells or move your tokens. Fails.</li>
       <li><strong>RugCheck dangers</strong> (one wallet owning most of the supply, liquidity that can be pulled): fail. <strong>Warnings</strong> (top 10 holders own too much, mutable metadata): risky.</li>
       <li><strong>Liquidity</strong> under $5K fails: there's almost nothing to sell into. Under $50K is risky: trading bots skim every trade that size.</li>
-      <li><strong>Not checked here:</strong> bundled launches (one creator disguised as many first-block buyers), the creator's past rugs, and faked volume. Look for those on RugCheck, Solscan or Bubblemaps before trusting a coin.</li>
+      <li><strong>Bundled launch:</strong> wallets that bought in the same block the coin was created in. Nobody else can see a coin before that block, so these buys were almost always sent with the creator's: one person posing as many early buyers. 2+ wallets buying 10%+ is risky; if they still hold 20%+, it fails, because they can sell it all on you. Fast sniper bots can land in that block too, so treat it as a strong hint, not proof. "Still hold" counts only RugCheck's top holders.</li>
+      <li><strong>Shared X link:</strong> another coin checked this week links the same X account, post or community. Risky: a copycat, or an account recycled from an earlier launch.</li>
+      <li><strong>Not checked here:</strong> snipers after the launch block, the creator's other launches (RugCheck flags known ruggers), an X account's age, followers or past names (those need X's paid API), and faked volume. Look for those on Axiom, Solscan or Bubblemaps before trusting a coin.</li>
     </ul>
   </section>
 </main>

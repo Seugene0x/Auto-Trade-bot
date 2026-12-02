@@ -32,7 +32,7 @@ An automated stock trading bot built in Python using the Alpaca Markets API. The
 - **Dry-run mode** — see what the bot would do without placing orders
 - **Runs on a server** — Docker image and compose file with a built-in weekday scheduler, so the bot doesn't depend on a laptop being awake
 - **Crypto bot** — a separate bot holding $10,000 of paper money in Bitcoin or cash by its 200-day average, on its own paper account with its own safety limits
-- **Memecoin scanner** — watch-only: every pump.fun coin that graduates is checked for rug-pull setups (mint/freeze authority, risky token extensions, RugCheck risks, liquidity), with a scorecard of how each verdict's coins did 1 and 24 hours later
+- **Memecoin scanner** — watch-only: every pump.fun coin that graduates is checked for rug-pull setups (mint/freeze authority, risky token extensions, RugCheck risks, liquidity, bundled launches, shared X links), with an X tracker and a scorecard of how each verdict's coins did 1 and 24 hours later
 - **15-minute Bitcoin prediction** — predicts whether BTC ends each 15-minute window up or down, scores every call against what happened, and paper-bets the confident ones
 - **Config-driven** — all parameters controlled from `config.json`
 
@@ -255,13 +255,17 @@ Its files live in `crypto_data/` (state, value history, log, predictions), separ
 
 | Verdict | When |
 |---|---|
-| **Fails** | mint or freeze authority still on, a Token-2022 extension that can block, tax or move holders' tokens (transfer hook, permanent delegate, pausable...), a RugCheck "danger" (one wallet owning most of the supply, liquidity that can be pulled), or under $5K of liquidity |
-| **Risky** | a RugCheck warning (top 10 holders own too much, mutable metadata...), under $50K of liquidity, a transfer fee, or no RugCheck report |
+| **Fails** | mint or freeze authority still on, a Token-2022 extension that can block, tax or move holders' tokens (transfer hook, permanent delegate, pausable...), a RugCheck "danger" (one wallet owning most of the supply, liquidity that can be pulled), under $5K of liquidity, or wallets that bought in the launch block still holding 20%+ of the supply |
+| **Risky** | a RugCheck warning (top 10 holders own too much, mutable metadata...), under $50K of liquidity, a transfer fee, no RugCheck report, a bundled launch (2+ wallets bought 10%+ of the supply in the launch block), or an X account, post or community that another coin checked this week links too |
 | **Passes the basic checks** | none of those. That rules out coins rigged from the start; it doesn't make a coin safe |
 
-The authorities and extensions come straight from Solana's public RPC, the risk report and liquidity lock from [RugCheck](https://rugcheck.xyz), and the pool, price and liquidity from DexScreener. All are free and need no keys. Each graduate's price is recorded at the check and again 1 and 24 hours later, and the page's **Do the checks work?** table compares how each verdict's coins did: the median move and the share that fell 90% or more. Coins are kept for 7 days in `memecoin_data/scanner.json`.
+The authorities and extensions come straight from Solana's public RPC, the risk report, liquidity lock and top holders from [RugCheck](https://rugcheck.xyz), the X link from the coin's own metadata file, and the pool, price and liquidity from DexScreener. All are free and need no keys.
 
-Why these checks: Solidus Labs found 98.6% of pump.fun tokens from Jan 2024 to Mar 2025 ended as rug pulls or pump-and-dumps (pump.fun disputes the figure), and research on Solana rug pulls found most last less than a day. Research on pump.fun launches found that the ones that didn't fail filled their bonding curve more slowly, with more buyers and smaller average buys, which is why the page shows how long each coin took to graduate. It doesn't check for bundled launches, the creator's past rugs or faked volume; look for those on RugCheck, Solscan or Bubblemaps.
+**Bundles:** the scanner walks the coin's transactions back to the block it was created in and adds up what every wallet that signed a buy in that block got. Nobody else can see a new coin before its block lands, so those buys were almost always sent with the creator's (a "bundle": one person posing as many early buyers, ready to sell on everyone who comes later). Fast sniper bots can land in that block too, so it's a strong hint, not proof. How much they still hold comes from RugCheck's top holders, so it can only undercount. Coins more than 50,000 transactions past their launch aren't traced.
+
+**X tracker:** the X account, post or community each graduate links in its metadata, most-shared first. Several coins pointing at one post are racing to be "the" coin for a story, and most are copycats; several coins on one account usually means it's recycled. Followers, account age and past names need X's paid API (about $0.01 per account looked up), so they aren't shown. Each graduate's price is recorded at the check and again 1 and 24 hours later, and the page's **Do the checks work?** table compares how each verdict's coins did: the median move and the share that fell 90% or more. Coins are kept for 7 days in `memecoin_data/scanner.json`.
+
+Why these checks: Solidus Labs found 98.6% of pump.fun tokens from Jan 2024 to Mar 2025 ended as rug pulls or pump-and-dumps (pump.fun disputes the figure), and research on Solana rug pulls found most last less than a day. Research on pump.fun launches found that the ones that didn't fail filled their bonding curve more slowly, with more buyers and smaller average buys, which is why the page shows how long each coin took to graduate. It doesn't check snipers after the launch block, the creator's other launches (RugCheck flags known ruggers) or faked volume; look for those on Axiom, Solscan or Bubblemaps.
 
 [Axiom](https://axiom.trade) has no public API, and its unofficial ones log in as your account, so the scanner doesn't read from it. Every coin, launches included, links to its Axiom page (`axiom.trade/token/<coin address>?chain=sol`), its chart, RugCheck and Solscan.
 
@@ -286,7 +290,7 @@ trading-bot/
 ├── crypto_bot.py          # The crypto bot: Bitcoin or cash (own paper account, every 30 minutes, 24/7)
 ├── crypto_strategy.py     # Its 200-day rule and backtest
 ├── crypto_config.json     # Its settings, including the 15-minute predictor's
-├── memecoins.py           # Watch-only memecoin scanner: pump.fun graduates checked for rug setups
+├── memecoins.py           # Watch-only memecoin scanner: pump.fun graduates checked for rug setups and bundles
 ├── memecoin_dashboard.py  # The dashboard's Memecoins page
 ├── btc_predict.py         # 15-minute Bitcoin up/down prediction, scored as it goes
 ├── install_crypto_schedule.sh  # launchd jobs for the crypto bot and the predictor
@@ -557,7 +561,8 @@ Prints a full performance report to the terminal and generates `performance.html
 
 **Memecoins page** (`/memecoins`, the third tab in the header). Watch only:
 - **Memecoin scanner:** whether the pump.fun feed is connected, and how many launches and graduations it has seen.
-- **Graduated coins, checked:** each graduate's verdict with every reason, liquidity, market cap, its move 1 and 24 hours after the check, and links to its Axiom page, chart, RugCheck and Solscan.
+- **Graduated coins, checked:** each graduate's verdict with every reason, what its launch block bought and still holds, liquidity, market cap, its move 1 and 24 hours after the check, and links to its Axiom page, X, chart, RugCheck and Solscan.
+- **X tracker:** every X account, post and community this week's graduates link, most-shared first, with the coins that link each one.
 - **Do the checks work?** each verdict's median move and the share of its coins that died.
 - **Newest launches:** straight from pump.fun, unchecked, each with an Axiom link.
 - **Memecoins on Alpaca:** BONK, PEPE, SHIB, TRUMP and WIF, with a 7-day chart.

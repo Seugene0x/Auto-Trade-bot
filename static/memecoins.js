@@ -6,10 +6,14 @@ const VERDICT = {pass: ['good', 'Passes the basic checks'], risky: ['warning', '
 const hoursSince = (iso) => (Date.now() - new Date(iso)) / 3.6e6;
 const link = (href, text) => el('a', {href, target: '_blank', rel: 'noopener noreferrer', text});
 
-function links(mint, pair) {
+const X_LABEL = {account: 'X', post: 'X post', community: 'X community'};
+const xText = (x) => (x.kind === 'community' ? 'X community' : x.kind === 'post' ? `post by @${x.handle}` : `@${x.handle}`);
+
+function links(mint, pair, x) {
   const m = encodeURIComponent(mint);
   return el('div', {class: 'links small'},
     link(axiom(mint), 'Axiom'), ' · ',
+    x ? [link(x.url, X_LABEL[x.kind]), ' · '] : null,
     link(`https://dexscreener.com/solana/${pair ? encodeURIComponent(pair) : m}`, 'Chart'), ' · ',
     link(`https://rugcheck.xyz/tokens/${m}`, 'RugCheck'), ' · ',
     link(`https://solscan.io/token/${m}`, 'Solscan'));
@@ -18,6 +22,12 @@ function links(mint, pair) {
 function coinCell(c) {
   const name = c.name && c.name.toLowerCase() !== (c.symbol || '').toLowerCase() ? el('div', {class: 'small muted', text: c.name}) : null;
   return el('td', null, el('span', {class: 'ticker', text: c.symbol || c.mint.slice(0, 6)}), name);
+}
+
+function launchCell(b) {
+  if (!b) return el('td', {class: 'small muted', text: 'not traced'});
+  return el('td', {class: 'small'}, `${b.bought_pct}% · ${b.wallets} wallet${b.wallets === 1 ? '' : 's'}`,
+    b.held_pct == null ? null : el('div', {class: 'muted', text: `still hold ${b.held_pct}%`}));
 }
 
 const move = (c, label) => (c[`price_${label}`] == null || !c.price_checked ? null : (c[`price_${label}`] / c.price_checked - 1) * 100);
@@ -34,21 +44,33 @@ function renderFeed(s) {
 function renderCoins(s) {
   if (!s.coins.length) { mount('coins', el('p', {class: 'empty', text: 'No graduates yet. They come every few minutes to an hour, depending on the market.'})); return; }
   mount('coins', el('table', null,
-    el('thead', null, el('tr', null, ['Coin', 'Graduated', 'Verdict', 'Why', 'Liquidity', 'Market cap', 'After 1 h', 'After 24 h', ''].map((c, i) =>
-      el('th', {class: i >= 4 && i <= 7 ? 'num' : null, text: c})))),
+    el('thead', null, el('tr', null, ['Coin', 'Graduated', 'Verdict', 'Why', 'Launch block', 'Liquidity', 'Market cap', 'After 1 h', 'After 24 h', ''].map((c, i) =>
+      el('th', {class: i >= 5 && i <= 8 ? 'num' : null, text: c})))),
     el('tbody', null, s.coins.map((c) => {
       const took = c.launched ? ` · took ${age((new Date(c.graduated) - new Date(c.launched)) / 3.6e6)}` : '';
       const when = el('td', {class: 'small', text: `${age(hoursSince(c.graduated))} ago${took}`});
       if (!c.checked) {
-        return el('tr', null, coinCell(c), when, el('td', {colspan: 6, class: 'muted small', text: `Checking soon (${s.rules.check_delay_min} minutes after graduating)`}), el('td', null, links(c.mint, null)));
+        return el('tr', null, coinCell(c), when, el('td', {colspan: 7, class: 'muted small', text: `Checking soon (${s.rules.check_delay_min} minutes after graduating)`}), el('td', null, links(c.mint, null)));
       }
       const [level, label] = VERDICT[c.verdict];
       return el('tr', null, coinCell(c), when,
         el('td', null, el('span', {class: 'verdict'}, icon(level), label)),
         el('td', {class: 'small'}, c.reasons.length ? c.reasons.map((r) => el('div', {class: r.level === 'fail' ? 'reason-fail' : null, text: r.text})) : 'No red flags found'),
+        launchCell(c.bundle),
         el('td', {class: 'num', text: compact(c.liquidity)}), el('td', {class: 'num', text: compact(c.market_cap)}),
-        changeCell(move(c, '1h')), changeCell(move(c, '24h')), el('td', null, links(c.mint, c.pair)));
+        changeCell(move(c, '1h')), changeCell(move(c, '24h')), el('td', null, links(c.mint, c.pair, c.x)));
     }))));
+}
+
+function renderX(s) {
+  if (!s.x_tracker.length) { mount('x-tracker', el('p', {class: 'empty', text: 'No X links yet. They show up as graduates are checked.'})); return; }
+  mount('x-tracker', el('table', null,
+    el('thead', null, el('tr', null, ['Linked on X', 'Coins linking it', 'Latest'].map((c) => el('th', {text: c})))),
+    el('tbody', null, s.x_tracker.map((r) => el('tr', null,
+      el('td', null, link(r.x.url, xText(r.x)), r.coins.length > 1 ? el('div', {class: 'small reason-fail', text: `shared by ${r.coins.length} coins`}) : null),
+      el('td', {class: 'small'}, r.coins.flatMap((c, i) => [i ? ', ' : null,
+        el('span', {class: 'verdict'}, icon(VERDICT[c.verdict] ? VERDICT[c.verdict][0] : 'info'), link(axiom(c.mint), c.symbol || c.mint.slice(0, 6)))])),
+      el('td', {class: 'small', text: `${age(hoursSince(r.coins[0].graduated))} ago`}))))));
 }
 
 function renderScorecard(s) {
@@ -76,7 +98,7 @@ function renderLaunches(s) {
 async function loadScanner() {
   try {
     const s = await getJSON('/api/memecoins/scanner');
-    renderFeed(s); renderCoins(s); renderScorecard(s); renderLaunches(s);
+    renderFeed(s); renderCoins(s); renderX(s); renderScorecard(s); renderLaunches(s);
     $('updated').textContent = `Updated ${new Date().toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'})}`;
   } catch (e) {
     mount('feed', srow('critical', 'Could not load the scanner', e.message));
