@@ -1,83 +1,5 @@
 'use strict';
-
-/* ---------- DOM and formatting helpers (server strings go in as text, never HTML) ---------- */
-
-const $ = (id) => document.getElementById(id);
-function build(node, attrs, children) {
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v == null || v === false) continue;
-    if (k === 'text') node.textContent = v;
-    else if (k === 'style') Object.assign(node.style, v);
-    else node.setAttribute(k, v === true ? '' : String(v));
-  }
-  for (const c of children.flat(Infinity)) {
-    if (c == null || c === false || c === '') continue;
-    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
-  }
-  return node;
-}
-const el = (tag, attrs, ...kids) => build(document.createElement(tag), attrs, kids);
-const svg = (tag, attrs, ...kids) => build(document.createElementNS('http://www.w3.org/2000/svg', tag), attrs, kids);
-const mount = (id, ...kids) => { const n = $(id); n.replaceChildren(); return build(n, null, kids); };
-
-const MINUS = '−';
-const sign = (n) => (n > 0 ? '+' : n < 0 ? MINUS : '');
-const digitsFor = (n) => (Math.abs(n) >= 1000 ? 2 : Math.abs(n) >= 1 ? 4 : 6);
-const price = (n) => (n == null ? '—' : '$' + Math.abs(n).toLocaleString('en-US',
-  {minimumFractionDigits: Math.min(2, digitsFor(n)), maximumFractionDigits: digitsFor(n)}));
-const usd = (n, d = 2) => (n == null ? '—' : (n < 0 ? MINUS : '') + '$' + Math.abs(n).toLocaleString('en-US',
-  {minimumFractionDigits: d, maximumFractionDigits: d}));
-const signedUsd = (n) => (n == null ? '—' : sign(Number(n.toFixed(2))) + usd(Math.abs(n)));
-const pct = (n, d = 1) => (n == null ? '—' : sign(Number(n.toFixed(d))) + Math.abs(n).toFixed(d) + '%');
-const dir = (n, d = 2) => {                     // colour by the number as shown, so "0.0%" stays neutral
-  const v = n == null ? 0 : Number(n.toFixed(d));
-  return v > 0 ? 'up' : v < 0 ? 'down' : '';
-};
-const etTime = (iso) => new Date(iso).toLocaleTimeString('en-US', {timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit'});
-const localWhen = (iso) => new Date(iso.length === 16 ? iso + ':00Z' : iso).toLocaleString('en-US',
-  {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
-
-const ICONS = {good: '✓', warning: '!', critical: '✕', info: 'i'};
-const icon = (level) => el('span', {class: `sicon s-${level}`, 'aria-hidden': 'true', text: ICONS[level]});
-const code = (t) => el('code', {text: t});
-const numCell = (t) => el('td', {class: 'num', text: String(t)});
-
-function meter(used, label) {
-  const r = Math.max(0, Math.min(1, used || 0));
-  const level = r >= 0.8 ? ' meter-critical' : r >= 0.5 ? ' meter-warning' : '';
-  return el('div', {class: 'meter', role: 'meter', 'aria-label': label, 'aria-valuemin': 0,
-                    'aria-valuemax': 100, 'aria-valuenow': Math.round(r * 100)},
-    el('div', {class: 'meter-fill' + level, style: {width: `${r * 100}%`}}));
-}
-function check(met, text) {
-  return el('span', {class: 'check' + (met ? ' check-yes' : '')},
-    el('span', {class: 'check-icon', 'aria-hidden': 'true', text: met ? '✓' : '✕'}),
-    el('span', {class: 'visually-hidden', text: met ? 'Yes: ' : 'No: '}), text);
-}
-function sparkline(values, label) {
-  const pts = values.map((v, i) => [i, v]).filter(([, v]) => v != null);
-  if (pts.length < 2) return '—';
-  const W = 110, H = 28, pad = 4, vs = pts.map(([, v]) => v), lo = Math.min(...vs), hi = Math.max(...vs);
-  const x = (i) => pad + i / (values.length - 1) * (W - 2 * pad);
-  const y = (v) => pad + (hi - v) / (hi - lo || 1) * (H - 2 * pad);
-  const d = pts.map(([i, v], k) => `${k ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
-  const [li, lv] = pts[pts.length - 1];
-  return svg('svg', {class: 'spark', width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': label},
-    svg('title', {text: label}),
-    svg('path', {d, style: {fill: 'none', stroke: 'var(--muted)', strokeWidth: 1.5, strokeLinejoin: 'round'}}),
-    svg('circle', {cx: x(li), cy: y(lv), r: 3, style: {fill: 'var(--series-1)'}}));
-}
-function srow(level, title, detail, extra) {
-  return el('div', {class: 'srow'}, icon(level), el('div', null,
-    el('div', {class: 'srow-title', text: title}), detail ? el('div', {class: 'srow-detail'}, detail) : null, extra));
-}
-async function getJSON(url) {
-  const res = await fetch(url, {headers: {Accept: 'application/json'}});
-  let body = {};
-  try { body = await res.json(); } catch { /* not JSON */ }
-  if (!res.ok || body.error) throw new Error(body.error || `HTTP ${res.status}`);
-  return body;
-}
+/* Helpers ($, el, mount, price, pct, getJSON...) come from common.js, loaded first. */
 
 const state = {account: null, signals: null, prediction: null, openRuns: null};
 
@@ -146,7 +68,11 @@ function tickCountdown() {
   const node = $('call-window');
   if (!p || !node) return;
   const left = Math.round((new Date(p.window_end) - Date.now()) / 1000);
-  if (left <= -15) { loadPrediction(); return; }       // the next window: a fresh call
+  if (left <= -15) {                                   // the next window: a fresh call, asked for once;
+    state.prediction = null;                           // if it fails, the 60-second poll retries
+    loadPrediction();
+    return;
+  }
   const l = Math.max(0, left);
   node.textContent = `${etTime(p.window_start)}–${etTime(p.window_end)} ET · ${Math.floor(l / 60)}:${String(l % 60).padStart(2, '0')} left`;
 }
@@ -198,17 +124,15 @@ function renderAccount() {
         el('li', null, 'In Alpaca\'s dashboard, add a second paper account with $10,000 and create its API keys.'),
         el('li', null, 'Add them to ', code('.env'), ' as ', code('CRYPTO_ALPACA_API_KEY'), ' and ', code('CRYPTO_ALPACA_SECRET_KEY'), '.'),
         el('li', null, 'Restart the dashboard, then schedule it with ', code('./install_crypto_schedule.sh'), '.')),
-      el('p', {class: 'note', text: 'Until then, Preview run tries the rules with your stock bot\'s paper keys, read-only. The coins table and the 15-minute call work without any keys.'})));
+      el('p', {class: 'note', text: 'Until then, Preview run tries the rules with your stock bot\'s paper keys, read-only. The Bitcoin rule panel and the 15-minute call work without any keys.'})));
     mount('alerts');
     return;
   }
   if (a.error) { mount('account', srow('critical', 'Account problem', a.error)); return; }
   if (a.halted) alerts.push(el('div', {class: 'alert alert-critical', role: 'alert'}, icon('critical'),
-    el('div', null, el('strong', {text: 'Crypto buying is halted. '}), `${a.halted}. Stops and exits still run. To clear it: `, code('python crypto_bot.py --resume'))));
-  const unprotected = a.positions.filter((p) => !p.protected).map((p) => p.symbol);
-  if (unprotected.length) alerts.push(el('div', {class: 'alert alert-critical', role: 'alert'}, icon('critical'),
-    el('div', null, el('strong', {text: `No stop at Alpaca on ${unprotected.join(', ')}. `}), 'The next run (within 30 minutes) places one.')));
+    el('div', null, el('strong', {text: 'Crypto buying is halted. '}), `${a.halted}. Sells still run. To clear it: `, code('python crypto_bot.py --resume'))));
   mount('alerts', alerts);
+  const holding = a.positions.some((p) => p.symbol === a.coin);
 
   const dayUsed = a.day_change_pct == null ? 0 : Math.max(0, -a.day_change_pct) / a.limits.daily;
   const ddUsed = Math.max(0, -(a.drawdown_pct || 0)) / a.limits.drawdown;
@@ -217,10 +141,10 @@ function renderAccount() {
     el('div', {class: 'tile-label', text: `Slice value (budget ${usd(a.budget, 0)})`}),
     el('div', {class: 'tile-value', text: usd(a.equity)}),
     el('div', {class: 'tile-sub'}, el('span', {class: dir(a.pnl), text: `${signedUsd(a.pnl)} (${pct(a.pnl_pct, 2)}) since it started`}),
-      el('span', {text: `Cash ${usd(a.cash)} · ${a.positions.length} of ${a.max_positions} coins held`})),
+      el('span', {text: `Cash ${usd(a.cash)} · ${holding ? `holding ${a.coin.replace('/USD', '')}` : 'in cash'}`})),
     hist.length > 1 ? el('div', {style: {marginTop: '10px'}}, sparkline(hist.slice(-24 * 30), 'Slice value, last 30 days')) : null,
     el('div', {style: {marginTop: '8px'}},
-      srow(a.halted ? 'critical' : 'good', a.halted ? 'Halted: no new buys' : 'Trading active', a.halted || 'Buys allowed. Stops and exits always run.'),
+      srow(a.halted ? 'critical' : 'good', a.halted ? 'Halted: no new buys' : 'Trading active', a.halted || 'Buys allowed. Sells always run.'),
       srow(dayUsed >= 0.8 ? 'critical' : dayUsed >= 0.5 ? 'warning' : 'good', `${pct(a.day_change_pct, 2)} in 24 hours`,
         `Auto-halt at ${MINUS}${a.limits.daily}%`, meter(dayUsed, 'Share of the 24-hour loss limit used')),
       srow(ddUsed >= 0.8 ? 'critical' : ddUsed >= 0.5 ? 'warning' : 'good', `${pct(a.drawdown_pct, 1)} from peak`,
@@ -228,16 +152,14 @@ function renderAccount() {
 
   $('positions-card').hidden = !a.positions.length;
   if (a.positions.length) {
-    $('positions-sub').textContent = `${a.positions.length} open · stops are stop-limit orders held at Alpaca`;
+    $('positions-sub').textContent = 'No stop orders: the daily check sells when the rule says cash';
     mount('positions', el('table', null,
-      el('thead', null, el('tr', null, ['Coin', 'Quantity', 'Entry', 'Price', 'Value', 'Unrealized P&L', 'Stop at Alpaca', 'Room to stop']
+      el('thead', null, el('tr', null, ['Coin', 'Quantity', 'Entry', 'Price', 'Value', 'Unrealized P&L']
         .map((c, i) => el('th', {class: i ? 'num' : null, text: c})))),
       el('tbody', null, a.positions.map((p) => el('tr', null,
         el('td', null, el('span', {class: 'ticker', text: p.symbol})),
         numCell(p.qty), numCell(price(p.entry)), numCell(price(p.price)), numCell(usd(p.value)),
-        el('td', {class: 'num'}, el('span', {class: dir(p.pnl), text: `${signedUsd(p.pnl)} (${pct(p.pnl_pct, 1)})`})),
-        el('td', {class: 'num'}, p.stop != null ? price(p.stop) : el('span', {class: 'check'}, icon('critical'), 'not set')),
-        numCell(p.room_to_stop_pct != null ? `${p.room_to_stop_pct.toFixed(1)}% away` : '—'))))));
+        el('td', {class: 'num'}, el('span', {class: dir(p.pnl), text: `${signedUsd(p.pnl)} (${pct(p.pnl_pct, 1)})`})))))));
   }
 }
 
@@ -252,72 +174,34 @@ async function loadSignals() {
   }
 }
 
+function twoLines(a, b, label) {
+  const vals = [...a, ...b].filter((v) => v != null);
+  if (vals.length < 4) return '—';
+  const W = 640, H = 120, pad = 6, lo = Math.min(...vals), hi = Math.max(...vals);
+  const x = (i) => pad + i / (a.length - 1) * (W - 2 * pad);
+  const y = (v) => pad + (hi - v) / (hi - lo || 1) * (H - 2 * pad);
+  const path = (s) => s.map((v, i) => (v == null ? '' : `${i && s[i - 1] != null ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`)).join('');
+  return svg('svg', {class: 'trend-chart', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': label,
+                     style: {width: '100%', height: `${H}px`}},
+    svg('title', {text: label}),
+    svg('path', {d: path(b), style: {fill: 'none', stroke: 'var(--muted)', strokeWidth: 1.5, strokeDasharray: '4 3'}}),
+    svg('path', {d: path(a), style: {fill: 'none', stroke: 'var(--series-1)', strokeWidth: 1.75, strokeLinejoin: 'round'}}));
+}
+
 function renderSignals() {
-  const {rows, rules} = state.signals;
-  $('signals-sub').textContent = `A buy needs all three: the hourly close breaks the ${rules.breakout_days}-day high, ` +
-    `the price is above its ~${rules.slow_days}-day average, and the ${rules.fast_days}-day average is above that. ` +
-    `It exits below the ${rules.exit_days}-day low or at its trailing stop.`;
-  const head = ['Coin', 'Price', '20 days', [`Breakout`, el('small', {text: `${rules.breakout_days}-day high`})],
-    ['Uptrend', el('small', {text: `above ~${rules.slow_days}-day avg`})], ['Trend order', el('small', {text: `${rules.fast_days}-day above ${rules.slow_days}-day`})],
-    ['Exit line', el('small', {text: `${rules.exit_days}-day low`})], ['Stop if bought', el('small', {text: 'trailing'})], 'Signal'];
-  mount('signals', el('table', null,
-    el('thead', null, el('tr', null, head.map((c, i) => el('th', {class: i === 1 ? 'num' : null}, c)))),
-    el('tbody', null, rows.map((r) => r.error
-      ? el('tr', null, el('td', null, el('span', {class: 'ticker', text: r.symbol})), el('td', {colspan: head.length - 1, class: 'muted', text: r.error}))
-      : el('tr', null,
-          el('td', null, el('span', {class: 'ticker', text: r.symbol.replace('/USD', '')})),
-          el('td', {class: 'num'}, price(r.price), el('div', {class: `small ${dir(r.change_24h, 1)}`, text: `${pct(r.change_24h, 1)} 24 h`})),
-          el('td', null, sparkline(r.spark, `${r.symbol}, last 20 days`)),
-          el('td', null, check(r.to_breakout_pct <= 0, r.to_breakout_pct <= 0 ? 'broke out' : `needs ${pct(r.to_breakout_pct, 1)}`)),
-          el('td', null, check(r.above_slow, pct(r.slow_gap_pct, 1))),
-          el('td', null, check(r.fast_above_slow, r.fast_above_slow ? 'yes' : 'no')),
-          el('td', null, el('span', {class: 'small', text: `${pct(r.above_exit_pct, 1)} above`})),
-          numCell(`~${r.stop_pct}% below`),
-          el('td', null, el('span', {class: `signal signal-${r.signal}`, text: r.signal === 'none' ? 'none' : r.signal.toUpperCase()})))))));
-}
-
-/* ---------- Watch-only coins (never traded) ---------- */
-
-const tiny = (n) => (n == null ? '—' : n > 0 && n < 0.01 ? '$' + n.toPrecision(3) : price(n));
-const compact = (n) => (n == null ? '—' : '$' + Intl.NumberFormat('en-US', {notation: 'compact', maximumFractionDigits: 1}).format(n));
-const age = (h) => (h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`);
-const changeCell = (n) => el('td', {class: `num ${dir(n, 1)}`, text: pct(n, 1)});
-
-async function loadWatch() {
-  try {
-    renderWatch(await getJSON('/api/crypto/watch'));
-  } catch (e) {
-    mount('watch-alpaca', el('p', {class: 'empty', text: 'Could not load: ' + e.message}));
-    mount('watch-new', el('p', {class: 'empty', text: 'Could not load: ' + e.message}));
-  }
-}
-
-function renderWatch(w) {
-  const coin = (s) => el('span', {class: 'ticker', text: s.replace('/USD', '')});
-  mount('watch-alpaca', w.alpaca_error ? el('p', {class: 'empty', text: 'Could not load Alpaca prices: ' + w.alpaca_error}) :
-    el('table', null,
-      el('thead', null, el('tr', null, ['Coin', 'Price', '24 h', '7 days', 'Last 7 days'].map((c, i) =>
-        el('th', {class: i >= 1 && i <= 3 ? 'num' : null, text: c})))),
-      el('tbody', null, w.alpaca.map((r) => r.error
-        ? el('tr', null, el('td', null, coin(r.symbol)), el('td', {colspan: 4, class: 'muted', text: r.error}))
-        : el('tr', null, el('td', null, coin(r.symbol)), el('td', {class: 'num', text: tiny(r.price)}),
-            changeCell(r.change_24h), changeCell(r.change_7d), el('td', null, sparkline(r.spark, `${r.symbol}, last 7 days`)))))));
-
-  if (w.new_error) { mount('watch-new', el('p', {class: 'empty', text: 'Could not load DexScreener: ' + w.new_error})); return; }
-  if (!w.new.length) {
-    mount('watch-new', el('p', {class: 'empty', text: `None of the newest coins has ${compact(w.min_liquidity)} of trading money behind it right now.`}));
-    return;
-  }
-  mount('watch-new', el('table', null,
-    el('thead', null, el('tr', null, ['Coin', 'Chain', 'Age', 'Price', '24 h', ['Liquidity', el('small', {text: 'money to trade against'})], 'Market cap', ''].map((c, i) =>
-      el('th', {class: i >= 3 && i <= 6 ? 'num' : null}, c)))),
-    el('tbody', null, w.new.map((r) => el('tr', null,
-      el('td', null, el('span', {class: 'ticker', text: r.symbol}),
-        r.name.toLowerCase() !== r.symbol.toLowerCase() ? el('div', {class: 'small muted', text: r.name}) : null),
-      el('td', {text: r.chain}), el('td', {text: age(r.age_hours)}), el('td', {class: 'num', text: tiny(r.price)}),
-      changeCell(r.change_24h), el('td', {class: 'num', text: compact(r.liquidity)}), el('td', {class: 'num', text: compact(r.market_cap)}),
-      el('td', null, r.url.startsWith('https://dexscreener.com/')
-        ? el('a', {href: r.url, target: '_blank', rel: 'noopener noreferrer', text: 'Chart'}) : null))))));
+  const r = state.signals, coin = r.coin.replace('/USD', '');
+  $('signals-sub').textContent = `Holds ${coin} while its daily close (UTC) is above its ${r.days}-day average, ` +
+    'otherwise cash. Checked every 30 minutes, but it only trades when a daily close crosses the average: about 7 times a year.';
+  const side = r.gap_pct >= 0 ? 'above' : 'below';
+  mount('signals',
+    srow(r.hold ? 'good' : 'info', r.hold ? `The rule says: hold ${coin}` : 'The rule says: hold cash',
+      `${coin} closed ${price(r.close)} on ${r.day} (UTC), ${pct(Math.abs(r.gap_pct), 1).replace('+', '')} ${side} ` +
+      `its ${r.days}-day average of ${price(r.average)}.`),
+    r.price != null ? el('p', {class: 'note', text: `Now ${price(r.price)}, ${pct(r.live_gap_pct, 1)} vs the average. ` +
+      'Moves during the day don\'t count until the daily close.'}) : null,
+    el('div', {style: {marginTop: '10px'}}, twoLines(r.closes, r.averages, `${coin} daily close and ${r.days}-day average, last year`)),
+    el('p', {class: 'note'}, el('span', {style: {color: 'var(--series-1)'}, text: '━ daily close'}), '   ',
+      el('span', {class: 'muted', text: `┅ ${r.days}-day average`}), ' · last 12 months'));
 }
 
 /* ---------- Runs ---------- */
@@ -345,7 +229,7 @@ async function runBot(dry) {
   if (!dry && !confirm('Run the crypto bot now? It can place orders in its own paper account.')) return;
   const buttons = [$('preview-btn'), $('run-btn')];
   $('run-title').textContent = dry ? 'Crypto preview run (dry run: no orders, nothing saved)' : 'Crypto run';
-  $('run-output').textContent = 'Running… loading 100 days of hourly bars for 8 coins.';
+  $('run-output').textContent = 'Running… loading daily Bitcoin prices.';
   if (!$('run-dialog').open) $('run-dialog').showModal();
   buttons.forEach((b) => { b.disabled = true; });
   try {
@@ -369,8 +253,6 @@ if (theme === 'light' || theme === 'dark') document.documentElement.dataset.them
 loadPrediction();
 loadAccount();
 loadSignals();
-loadWatch();
-setInterval(loadWatch, 5 * 60 * 1000);
 setInterval(tickCountdown, 1000);
 setInterval(loadPrediction, 60 * 1000);
 setInterval(loadAccount, 60 * 1000);

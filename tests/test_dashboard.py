@@ -10,7 +10,7 @@ from alpaca.trading.enums import OrderSide, OrderStatus, OrderType
 import dashboard
 import safety
 from conftest import PRICES, FakeClient, order
-from strategy import compute_signals
+from strategy import MARKET_TZ, compute_signals
 from test_strategy import dip_and_bounce
 
 
@@ -161,3 +161,11 @@ def test_loss_metrics_match_the_circuit_breaker(monkeypatch):
     m = safety.loss_metrics(96_000, history)
     assert m['daily_change_pct'] == pytest.approx(-4.0) and m['drawdown_pct'] == pytest.approx(-20.0)
     assert 'fell -4.0%' in safety.loss_limit_breach(96_000, history)
+
+
+def test_watchlist_change_is_todays_move_in_market_hours_and_the_last_sessions_otherwise():
+    df = pd.DataFrame({'Close': [100.0, 101.0]}, index=pd.to_datetime(['2026-11-24', '2026-11-25']))
+    wed_2pm = datetime(2026, 11, 26, 14, 0, tzinfo=MARKET_TZ)
+    assert dashboard.day_change(106.05, df, wed_2pm) == pytest.approx(5.0)          # NVDA up 5% today
+    assert dashboard.day_change(106.05, df, wed_2pm.replace(hour=8)) == pytest.approx(1.0)   # before the open
+    assert dashboard.day_change(None, df, wed_2pm) == pytest.approx(1.0)            # no live price

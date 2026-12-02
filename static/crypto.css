@@ -39,3 +39,9 @@
 .setup ol { margin: 8px 0 0 18px; display: grid; gap: 6px; }
 .setup li { color: var(--ink-2); }
 .setup code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
+
+/* Memecoins page */
+.verdict { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.reason-fail { color: var(--critical); }
+.links { white-space: nowrap; }
+ul.checks { margin: 0 0 0 18px; display: grid; gap: 6px; color: var(--ink-2); font-size: 13px; }

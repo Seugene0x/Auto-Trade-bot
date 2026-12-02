@@ -22,6 +22,7 @@ schedule.json
 HALT
 .trader.lock
 crypto_data/
+memecoin_data/
 
 # Generated charts (the dashboard's own pages are kept)
 *.html

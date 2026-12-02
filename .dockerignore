@@ -25,3 +25,4 @@ HALT
 *.html
 !static/*.html
 crypto_data/
+memecoin_data/

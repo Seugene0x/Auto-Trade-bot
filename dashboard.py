@@ -34,6 +34,10 @@ import safety
 import trader
 from common import (BASE_DIR, DATA_DIR, get_client, get_data_client, open_trailing_stops,
                     stop_level, trading_mode)
+
+# A page load shouldn't wait out the bot's ~8 minutes of retries (and pile up threads while
+# offline). Runs started from the page are separate processes and keep theirs.
+trader.RETRY_DELAYS = ()
 from strategy import (MARKET_TZ, REASON_LABELS, get_alpaca_data, next_earnings_date,
                       signal_reasons, split_incomplete_bar)
 
@@ -228,7 +232,7 @@ TICKER_LINE = re.compile(r'^[A-Z.]+ (\| \$|— no action)')   # per-ticker detai
 
 def run_status(run):
     msgs = [l['msg'] for l in run['lines']]
-    if any(m.startswith('Bot crashed') for m in msgs):
+    if any(m.startswith(('Bot crashed', 'Crypto bot crashed')) for m in msgs):
         return 'crashed'
     if any(m.startswith('SAFETY') for m in msgs):
         return 'refused to run'
@@ -336,6 +340,17 @@ def earnings_lookup(ticker, today):
         return None, f'{type(e).__name__}: {e}'[:120]
 
 
+def day_change(price, df, now):
+    """% move shown on the watchlist: today's (live price vs the last close) while the market is
+    open, otherwise the last session's (its close vs the one before)."""
+    close = float(df['Close'].iloc[-1])
+    in_session = (now.weekday() < 5 and dtime(9, 30) <= now.time() < dtime(16, 0)
+                  and df.index[-1].date() < now.date())
+    if price is not None and in_session:
+        return (price / close - 1) * 100
+    return (close / float(df['Close'].iloc[-2]) - 1) * 100
+
+
 def signal_row(ticker, df, price, today, earnings=(None, None)):
     """Where `ticker` stands against every buy and sell rule, on its last completed bar."""
     row      = df.iloc[-1]
@@ -361,7 +376,7 @@ def signal_row(ticker, df, price, today, earnings=(None, None)):
         'ticker':     ticker,
         'bar_date':   str(df.index[-1].date()),
         'price':      num(price if price is not None else close),
-        'change_pct': num((close / float(df['Close'].iloc[-2]) - 1) * 100),
+        'change_pct': num(day_change(price, df, datetime.now(MARKET_TZ))),
         'signal':     'sell' if row['sell'] else 'buy' if row['buy'] else 'none',
         'reasons':    [REASON_LABELS[r] for r in signal_reasons(row)],
         'rsi':        num(row['rsi'], 1),
@@ -497,6 +512,8 @@ def api_run():
 import crypto_dashboard   # noqa: E402  the /crypto page, sharing this app's cache and guards
 crypto_dashboard.register(app, cached=cached, num=num, parse_log_line=parse_log_line,
                           recent_runs=recent_runs, from_own_page=from_own_page)
+import memecoin_dashboard  # noqa: E402  the /memecoins page (watch only)
+memecoin_dashboard.register(app, cached=cached, num=num)
 
 
 if __name__ == '__main__':
@@ -506,4 +523,6 @@ if __name__ == '__main__':
     elif HOST == '127.0.0.1':   # started by hand on a desktop, not in a container
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     print(f"Dashboard running at {url}  —  press Ctrl+C to stop")
+    import memecoins
+    memecoins.start()                  # the Memecoins page's scanner listens while the dashboard runs
     app.run(host=HOST, port=PORT, debug=False, use_reloader=False, threaded=True)

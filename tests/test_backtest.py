@@ -63,6 +63,12 @@ def test_slots_and_cash_are_respected():
     assert res['exposure'].max() <= 1.0 + 1e-9                          # never more than 100% invested
 
 
+def test_new_positions_per_run_are_capped_like_the_live_bot():
+    three = {t: frame([50] * 10, buy={1}) for t in ('AAA', 'BBB', 'CCC')}
+    cfg = {**CFG, 'max_positions': 3, 'max_position_pct': 30, 'safety': {'max_new_positions_per_run': 2}}
+    assert len(run(three, cfg)['open_pos']) == 2                        # three signals, two buys that morning
+
+
 def test_idle_cash_is_parked_then_used_to_fund_a_buy():
     bil = frame(100 * 1.0002 ** np.arange(10))
     aaa = frame([100] * 10, buy={5})

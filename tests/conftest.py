@@ -24,7 +24,7 @@ PRICES  = {'MSFT': 500.0, 'NVDA': 130.0, 'META': 560.0, 'GOOGL': 270.0, 'AMD': 4
            'V': 400.0, 'SPY': 690.0, 'QQQ': 610.0, 'IWM': 255.0, 'XLK': 150.0, 'SOXX': 125.0,
            'BIL': 91.5}
 ATRS    = {t: p * (0.035 if t in ('NVDA', 'AMD', 'SOXX') else 0.013) for t, p in PRICES.items()}
-OPEN    = {OrderStatus.NEW, OrderStatus.ACCEPTED}
+OPEN    = {OrderStatus.NEW, OrderStatus.ACCEPTED, OrderStatus.PARTIALLY_FILLED}
 
 
 def weekday_calendar(start, end):
@@ -55,6 +55,10 @@ class FakeClient:
         self.cash = cash
         self.account_number = account_number
         self.log = []
+        # Set by a test: {('buy' | 'sell', symbol): shares that fill}. The rest stays open until
+        # cancelled; 0 means Alpaca rejected the order.
+        self.fill_only = {}
+        self.reject_stops = set()          # symbols whose trailing-stop orders Alpaca rejects
 
     # account / market
     def get_clock(self):
@@ -104,6 +108,8 @@ class FakeClient:
     def submit_order(self, req):
         s, q = req.symbol, int(req.qty)
         if isinstance(req, TrailingStopOrderRequest):
+            if s in self.reject_stops:
+                raise APIError('stop rejected', requests.HTTPError(response=NS(status_code=422)))
             assert s != 'BIL', 'the idle-cash fund must never get a trailing stop'
             assert (req.trail_price is None) != (req.trail_percent is None), 'exactly one trail type'
             assert self.reserved(s) + q <= self.positions.get(s, 0), f'stop over-reserves {s}'
@@ -113,20 +119,24 @@ class FakeClient:
             self.log.append(('trail', s, q, req.trail_price or f'{req.trail_percent}%'))
         else:
             assert isinstance(req, MarketOrderRequest)
+            filled = self.fill_only.get((req.side.value, s), q)
             if req.side == OrderSide.SELL:
                 assert self.reserved(s) == 0, f'sold {s} while its shares were reserved by a stop'
                 assert q <= self.positions.get(s, 0), f'sold more {s} than held'
-                self.positions[s] -= q
+                self.positions[s] -= filled
                 if not self.positions[s]:
                     del self.positions[s]
-                self.cash += q * PRICES[s]
+                self.cash += filled * PRICES[s]
             else:
                 assert q * PRICES[s] <= self.cash + 1e-6, f'bought {s} beyond available cash'
-                self.positions[s] = self.positions.get(s, 0) + q
-                self.cash -= q * PRICES[s]
-            o = order(s, q, req.side, OrderType.MARKET, OrderStatus.FILLED, filled_qty=str(q),
-                      filled_avg_price=str(PRICES[s]), filled_at=datetime.now(timezone.utc))
-            self.log.append((req.side.value, s, q))
+                if filled:
+                    self.positions[s] = self.positions.get(s, 0) + filled
+                self.cash -= filled * PRICES[s]
+            status = (OrderStatus.FILLED if filled == q else OrderStatus.REJECTED if not filled
+                      else OrderStatus.PARTIALLY_FILLED)
+            o = order(s, q, req.side, OrderType.MARKET, status, filled_qty=str(filled),
+                      filled_avg_price=str(PRICES[s]) if filled else None, filled_at=datetime.now(timezone.utc))
+            self.log.append((req.side.value, s, filled))
         self.orders[o.id] = o
         return o
 

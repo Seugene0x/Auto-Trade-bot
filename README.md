@@ -31,7 +31,8 @@ An automated stock trading bot built in Python using the Alpaca Markets API. The
 - **Safety rails** — paper/live account lock, halt switch, loss circuit breaker, price and stale-data checks, order caps, missed-run alerts, and a dead man's switch that alerts you when a run never happens
 - **Dry-run mode** — see what the bot would do without placing orders
 - **Runs on a server** — Docker image and compose file with a built-in weekday scheduler, so the bot doesn't depend on a laptop being awake
-- **Risky crypto bot** — a separate bot trading $10,000 of paper money in crypto around the clock, on its own paper account with its own safety limits
+- **Crypto bot** — a separate bot holding $10,000 of paper money in Bitcoin or cash by its 200-day average, on its own paper account with its own safety limits
+- **Memecoin scanner** — watch-only: every pump.fun coin that graduates is checked for rug-pull setups (mint/freeze authority, risky token extensions, RugCheck risks, liquidity), with a scorecard of how each verdict's coins did 1 and 24 hours later
 - **15-minute Bitcoin prediction** — predicts whether BTC ends each 15-minute window up or down, scores every call against what happened, and paper-bets the confident ones
 - **Config-driven** — all parameters controlled from `config.json`
 
@@ -89,14 +90,14 @@ Annual return (CAGR) / worst drawdown:
 
 | Setup | 2011–15 | 2016–20 | 2021–26 |
 |---|---|---|---|
-| Watchlist, idle cash in **BIL** (default) | +2.4% / -4.5% | +3.1% / -10.2% | +8.1% / -5.5% |
+| Watchlist, idle cash in **BIL** (default) | +2.4% / -4.5% | +3.3% / -9.6% | +8.1% / -5.5% |
 | Watchlist, idle cash in IVV | +12.8% / -18.3% | +15.9% / -34.0% | +15.5% / -25.2% |
 | Watchlist, cash left idle (old behaviour) | +2.2% / -5.2% | +2.0% / -9.9% | +5.2% / -8.3% |
 | Sector ETFs, idle cash in BIL | +3.1% / -4.6% | +2.0% / -8.0% | +6.6% / -5.2% |
 | Sector ETFs, idle cash in IVV | +12.5% / -17.4% | +15.1% / -30.8% | +13.7% / -21.5% |
 | **SPY buy & hold** | +12.2% / -18.6% | +15.5% / -33.7% | +13.4% / -24.5% |
 
-The default row uses the current 5-day dip window. The other rows were run with the earlier 3-day window, under which the default setup scored +2.0% / -5.3%, +2.6% / -9.8% and +7.6% / -5.5%.
+The default row uses the current 5-day dip window and the live bot's 4-new-positions-per-run cap. The other rows were run with the earlier 3-day window, under which the default setup scored +2.0% / -5.3%, +2.6% / -9.8% and +7.6% / -5.5%.
 
 **What the tests show:**
 - **The signals don't beat the market on their own.** On the unbiased sector ETFs, the IVV version tracks SPY to within about ±0.5% a year. The watchlist does slightly better, but it was assembled knowing that NVDA and AMD went on to soar, so part of that is hindsight.
@@ -122,7 +123,7 @@ Annual return (CAGR) / worst drawdown:
 
 | Setup | 2011–15 | 2016–20 | 2021–26 | 2011–26 |
 |---|---|---|---|---|
-| Current bot, watchlist + BIL | +2.4% / -4.5% | +3.1% / -10.2% | +8.1% / -5.5% | +4.6% / -10.3% |
+| Current bot, watchlist + BIL | +2.4% / -4.5% | +3.3% / -9.6% | +8.1% / -5.5% | +4.7% / -9.7% |
 | Bot with the 3-day window, sector ETFs + BIL | +3.1% / -4.6% | +2.0% / -8.0% | +6.6% / -5.2% | +4.1% / -8.0% |
 | Trend filter | +9.0% / -17.3% | +9.0% / -22.5% | +6.8% / -25.1% | +8.0% / -25.1% |
 | Asset-class momentum | +5.1% / -21.5% | +1.8% / -22.2% | +9.4% / -29.7% | +5.7% / -29.7% |
@@ -171,40 +172,44 @@ The default loss limits suit the BIL setup (historical worst drawdown under 10%)
 
 ---
 
-## Crypto Bot (risky, paper only)
+## Crypto Bot (paper only)
 
-A second, separate bot that trades crypto around the clock with **$10,000 of paper money** and deliberately more risk per trade than the stock bot. It runs on **its own Alpaca paper account**, so it can never touch the stock bot's money, positions or safety limits. It refuses to run with the stock bot's keys, on the stock bot's account, or on a live account; there is no live mode. If its account holds more than $10,000, it treats the rest as untouchable and trades only its slice.
+A second, separate bot that holds **$10,000 of paper money** in Bitcoin or cash, by one simple rule. It runs on **its own Alpaca paper account**, so it can never touch the stock bot's money, positions or safety limits. It refuses to run with the stock bot's keys, on the stock bot's account, or on a live account; there is no live mode. If its account holds more than $10,000, it treats the rest as untouchable and trades only its slice.
 
 | | Stock bot | Crypto bot |
 |---|---|---|
 | Money | the whole $100k paper account | $10,000 on its own paper account |
 | Runs | weekdays at 10:00 | every 30 minutes (:05 and :35), 24/7 |
-| Risk per trade | equal-weight positions, 7% trailing stop | 2% of the budget lost if the stop is hit |
-| Largest position | 1/11 of the account | 35% of the budget |
-| Auto-halt | −3% in a day, −15% from peak | −10% in 24 hours, −30% from peak |
+| Holds | up to 11 stocks and ETFs, each with a 7% trailing stop | Bitcoin or cash, no stop orders |
+| Trades | when a stock's signal fires | when Bitcoin's daily close crosses its 200-day average, about 7 times a year |
+| Auto-halt | −3% in a day, −15% from peak | −25% in 24 hours, −80% from peak |
 
-**Strategy** (`crypto_strategy.py`, shared by the live bot and its backtest): buy a coin when its hourly close breaks above its highest price of the last **20 days** while it's in an uptrend (price above its ~50-day average, and the 20-day average above that). The stop trails **16 × the hourly ATR**, about three days of typical movement, below the highest close; the bot also exits on a close below the 10-day low. Crypto has no trailing-stop order type at Alpaca, so the stop is a **stop-limit order held at Alpaca** that the bot ratchets up every run; if a fast drop skips past its limit, the next run sells at market. It runs every 30 minutes, but the signals come from completed hourly bars, so each bar's buy decisions are made once: the :35 run re-checks stops and prices, and won't buy back a coin that was stopped out since the :05 run. Up to 4 coins, 2 new buys per hour, 6 per day, total risk across all open stops capped at 8%, and every buy needs Alpaca's price to agree with Coinbase's within 3%. Watchlist: BTC, ETH, SOL, XRP, DOGE, AVAX, LINK, LTC.
+**The rule** (`crypto_strategy.py`, shared by the live bot and its backtest): hold Bitcoin while its last daily close (UTC) was above its 200-day average, otherwise hold cash (`coin` and `trend_days` in `crypto_config.json`). It runs every 30 minutes, but the answer only changes once a day, when a new daily close comes in, so the other runs just retry anything that didn't go through. Before a buy, Alpaca's price must agree with Coinbase's within 3%. Sells always run, even when halted. There are no stop orders, so a crash in the middle of a day is only acted on at the next daily close.
 
-**New coins:** every run checks Alpaca's coin list and sends a Discord alert the first time a coin appears. The bot never trades a new coin on its own: backtest it, then add it to `symbols` in `crypto_config.json`. Alpaca's other memecoins (BONK, PEPE, SHIB, TRUMP, WIF) were backtested in Nov 2026 over 1 and 2.7 years. Each one lowered the bot's return, and holding them lost 39–98%, so none were added. The Crypto page still shows them in a **watch-only** list (`watch_only` in `crypto_config.json`), next to the newest coins on [DexScreener](https://dexscreener.com) that have at least $50K of liquidity and are under a week old. Nothing on either list is ever traded.
+**Why this rule (Nov 2026):** the bot used to trade hourly breakouts on 8 coins. From 2022 on that lost 20%: 29% of its 126 trades won, and the average trade lost money even before fees. Tested on Coinbase's daily Bitcoin prices from mid-2016, with 0.30% in fees and slippage per trade:
 
-**Backtest** on Alpaca's hourly data, $10,000, fees 0.25% plus 0.05% slippage per side (total return / worst drop):
-
-| | 2021 | 2022 | 2023 | 2024 | 2025–26 | 2021–26 |
-|---|---|---|---|---|---|---|
-| **Crypto bot** | +58% / −17% | −14% / −16% | +8% / −21% | −8% / −30% | −6% / −21% | **+26% / −34%** |
-| BTC buy and hold | −0% / −55% | −65% / −67% | +156% / −22% | +120% / −32% | −37% / −56% | +29% / −77% |
-| All 8 coins, buy and hold | +231% / −70% | −72% / −76% | +116% / −44% | +195% / −45% | −60% / −71% | +50% / −87% |
+| Rule | Per year | Worst drop | Trades a year |
+|---|---|---|---|
+| Above its 100-day average | +62.7% | −66.9% | 13 |
+| Above its 150-day average | +70.2% | −63.0% | 7 |
+| **Above its 200-day average** | **+53.0%** | **−71.2%** | 7 |
+| Above its 250-day average | +54.3% | −66.8% | 7 |
+| Above its 300-day average | +53.7% | −72.0% | 6 |
+| Hold Bitcoin | +55.7% | −83.8% | – |
 
 What that means:
-- It roughly matched holding BTC over five and a half years with **less than half the worst drop**, mainly by sitting out most of 2022's crash. But it **badly lagged the 2023–24 bull market**. "Risky" here means concentrated bets on volatile coins, not a promise of higher returns.
-- The first version (2-day breakouts with tight hourly stops) **lost 99%**: hourly breakouts are close to a coin flip, and 0.6% per round trip in costs ate it. Widening the stop fixed it, and results improved steadily from 3 to 16 ATR. 16 was the best of six settings tried on this same data, so expect live results to be somewhat worse than the table.
-- Alpaca's history starts in 2021 (XRP only from 2024, AVAX from late 2021).
+- Every average from 100 to 300 days behaved about the same, so 200 isn't a lucky pick. Over the whole period the rule **returned about what holding did, with smaller crashes**. It softens crashes; it doesn't beat the market.
+- It still lost **59% in 2018** and **24% in 2021**, when it sold in a dip and bought back higher. Its best stretch was the most recent: +14% a year from late 2021 against +4% for holding, mostly from sitting in cash through 2022.
+- On Alpaca's own data (`python crypto_bot.py --backtest`, Dec 2021 to Nov 2026): **+111%** (+16% a year, worst drop −33%) against +6% for holding Bitcoin (worst drop −72%), with 40 trades.
+- The halt limits are wide on purpose. A normal Bitcoin crash would trip a −30% drawdown halt, which would then stop the rule from ever buying back in. The rule is the exit; the halts are there to catch a malfunction.
+
+**New coins:** every run checks Alpaca's coin list and sends a Discord alert the first time a coin appears. The bot only ever trades Bitcoin. Alpaca's memecoins (BONK, PEPE, SHIB, TRUMP, WIF) were backtested in Nov 2026 with the old breakout rules: each one lowered the bot's return, and holding them lost 39–98%. The **Memecoins page** shows them in a watch-only list (`watch_only` in `crypto_config.json`), next to the memecoin scanner below. Nothing on that page is ever traded.
 
 ```bash
 python crypto_bot.py --dry-run             # what it would do right now: no orders, no files, no alerts
-python crypto_bot.py --backtest --days 730 # replay the rules on the last two years
-python crypto_bot.py --status              # slice value, drawdown, positions, halt state
-python crypto_bot.py --halt "reason"       # stop new buys (stops and exits keep working); --resume to clear
+python crypto_bot.py --backtest            # replay the rule on Alpaca's last five years of daily bars
+python crypto_bot.py --status              # slice value, drawdown, what the rule says, halt state
+python crypto_bot.py --halt "reason"       # stop buys (sells keep working); --resume to clear
 ./install_crypto_schedule.sh               # run it every 30 minutes on the Mac (plus the 15-minute predictor)
 ```
 
@@ -242,9 +247,23 @@ python btc_predict.py --backtest --days 180 # the walk-forward test above
    ```
 3. `python crypto_bot.py --dry-run`, then `./install_crypto_schedule.sh`, or on a server `docker compose up -d`, which includes the `crypto` and `btc15m` services. Until the keys exist, a dry run borrows the stock bot's paper keys read-only, so you can try it first.
 
-Its files live in `crypto_data/` (state, value history, log, predictions), separate from the stock bot's. While the Mac sleeps, the stop-limit orders at Alpaca keep protecting open positions.
+Its files live in `crypto_data/` (state, value history, log, predictions), separate from the stock bot's. While the Mac sleeps nothing is checked, and the next run catches up.
 
-**Ideas taken from [day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill):** sizing each trade from its stop distance, capping the total risk across open stops (refusing a trade rather than shrinking it), and per-day trade caps. That pack is a hands-on intraday stock toolkit, so its scanner, entry timer and broker skills don't fit an automated bot.
+### Memecoin scanner (watch only)
+
+`memecoins.py` runs inside the dashboard and never trades. It listens to [PumpPortal](https://pumpportal.fun)'s free feed of pump.fun launches and **graduations** (a coin graduates when its bonding curve fills and it moves to a trading pool). Most launches die within minutes, so only graduates are checked, 3 minutes after they graduate:
+
+| Verdict | When |
+|---|---|
+| **Fails** | mint or freeze authority still on, a Token-2022 extension that can block, tax or move holders' tokens (transfer hook, permanent delegate, pausable...), a RugCheck "danger" (one wallet owning most of the supply, liquidity that can be pulled), or under $5K of liquidity |
+| **Risky** | a RugCheck warning (top 10 holders own too much, mutable metadata...), under $50K of liquidity, a transfer fee, or no RugCheck report |
+| **Passes the basic checks** | none of those. That rules out coins rigged from the start; it doesn't make a coin safe |
+
+The authorities and extensions come straight from Solana's public RPC, the risk report and liquidity lock from [RugCheck](https://rugcheck.xyz), and the pool, price and liquidity from DexScreener. All are free and need no keys. Each graduate's price is recorded at the check and again 1 and 24 hours later, and the page's **Do the checks work?** table compares how each verdict's coins did: the median move and the share that fell 90% or more. Coins are kept for 7 days in `memecoin_data/scanner.json`.
+
+Why these checks: Solidus Labs found 98.6% of pump.fun tokens from Jan 2024 to Mar 2025 ended as rug pulls or pump-and-dumps (pump.fun disputes the figure), and research on Solana rug pulls found most last less than a day. Research on pump.fun launches found that the ones that didn't fail filled their bonding curve more slowly, with more buyers and smaller average buys, which is why the page shows how long each coin took to graduate. It doesn't check for bundled launches, the creator's past rugs or faked volume; look for those on RugCheck, Solscan or Bubblemaps.
+
+[Axiom](https://axiom.trade) has no public API, and its unofficial ones log in as your account, so the scanner doesn't use it. Each coin links to its chart, RugCheck and Solscan pages instead.
 
 ---
 
@@ -259,14 +278,16 @@ trading-bot/
 ├── safety.py              # Safety rails: account lock, halt switch, circuit breaker, data checks
 ├── backtest.py            # Portfolio backtest using the live rules, with Plotly chart output
 ├── dashboard.py           # Flask web dashboard (JSON API + local-only guards)
-├── static/                # Dashboard page: HTML, CSS, and hand-drawn SVG charts in plain JS
+├── static/                # Dashboard pages: HTML, CSS, and hand-drawn SVG charts in plain JS (common.js is shared)
 ├── analytics.py           # Performance report and analytics charts
 ├── config.json            # All configurable parameters
 ├── install_schedule.sh    # Installs/uninstalls the launchd schedule (macOS)
 ├── scheduler.py           # Weekday scheduler for servers (runs in Docker)
-├── crypto_bot.py          # The risky crypto bot (own paper account, every 30 minutes, 24/7)
-├── crypto_strategy.py     # Its breakout rules, sizing and backtest
+├── crypto_bot.py          # The crypto bot: Bitcoin or cash (own paper account, every 30 minutes, 24/7)
+├── crypto_strategy.py     # Its 200-day rule and backtest
 ├── crypto_config.json     # Its settings, including the 15-minute predictor's
+├── memecoins.py           # Watch-only memecoin scanner: pump.fun graduates checked for rug setups
+├── memecoin_dashboard.py  # The dashboard's Memecoins page
 ├── btc_predict.py         # 15-minute Bitcoin up/down prediction, scored as it goes
 ├── install_crypto_schedule.sh  # launchd jobs for the crypto bot and the predictor
 ├── install_dashboard.sh   # launchd job that keeps the dashboard running (macOS)
@@ -528,11 +549,18 @@ Prints a full performance report to the terminal and generates `performance.html
 - **Banners** for anything that needs action: a halt, a position with no stop, missed runs, or a missing schedule
 - **Preview run** (a dry run that shows what the bot would do right now) and **Run now** (asks for confirmation first)
 
-**Crypto page** (`/crypto`, or the Stocks / Crypto switch in the header):
+**Crypto page** (`/crypto`, the second tab in the header):
 - **Bitcoin, next 15 minutes:** the current up/down call with its probability, a countdown to the window's close, whether BTC is up or down within the window right now, accuracy over 24 hours, 7 days and all time, and a strip of recent calls marked right or wrong. Calls are recorded while the page is open or the 15-minute job is installed, and never twice for the same window.
-- **The crypto bot's account:** its slice value against the $10,000 budget, the 24-hour loss and drawdown limits as meters, positions with their stop-limit orders at Alpaca, and recent runs. Before its keys are in `.env`, this panel shows the setup steps instead.
-- **Coins:** for each coin, how far it is from a 20-day breakout, whether the uptrend checks pass, the distance to its exit line, and how wide its stop would be. These need no keys.
+- **The crypto bot's account:** its slice value against the $10,000 budget, the 24-hour loss and drawdown limits as meters, what it holds, and recent runs. Before its keys are in `.env`, this panel shows the setup steps instead.
+- **Bitcoin rule:** what the rule says now (hold Bitcoin or cash), how far the last daily close is above or below the 200-day average, the live price against it, and a year of both lines. Needs no keys.
 - **Preview run** (dry run) and **Run now** (only once the crypto bot has its own keys)
+
+**Memecoins page** (`/memecoins`, the third tab in the header). Watch only:
+- **Memecoin scanner:** whether the pump.fun feed is connected, and how many launches and graduations it has seen.
+- **Graduated coins, checked:** each graduate's verdict with every reason, liquidity, market cap, its move 1 and 24 hours after the check, and links to its chart, RugCheck and Solscan.
+- **Do the checks work?** each verdict's median move and the share of its coins that died.
+- **Newest launches:** straight from pump.fun, unchecked.
+- **Memecoins on Alpaca:** BONK, PEPE, SHIB, TRUMP and WIF, with a 7-day chart.
 
 Light and dark mode follow the system setting. The server only answers requests addressed to `localhost`, and only its own page can start a run (a JSON POST checked against the page's origin), so another website open in your browser can't read the account or trigger orders.
 

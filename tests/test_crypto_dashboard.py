@@ -11,7 +11,7 @@ import crypto_bot as cb
 import crypto_dashboard as cd
 import dashboard
 from test_btc_predict import candles
-from test_crypto import CFG, breakout_path, hourly
+from test_crypto import RISING, daily
 
 
 @pytest.fixture
@@ -32,16 +32,18 @@ def test_page_works_before_the_crypto_account_exists(api):
     assert d['configured'] is False and d['budget'] == cb.BUDGET and d['runs'] == []
 
 
-def test_coin_signals_need_no_keys(api, monkeypatch):
-    path = breakout_path(1500)
-    monkeypatch.setattr(cb, 'CFG', CFG)
-    monkeypatch.setattr(cb, 'SYMBOLS', ['TEST/USD', 'NEW/USD'])
+def test_the_bitcoin_rule_panel_needs_no_keys(api, monkeypatch):
+    monkeypatch.setattr(cb, 'TREND_DAYS', 5)
     monkeypatch.setattr(cb, 'get_data_client', lambda *a: None)
-    monkeypatch.setattr(cb, 'load_bars', lambda *a, **k: {'TEST/USD': hourly(path), 'NEW/USD': hourly(path[:50])})
-    monkeypatch.setattr(cb, 'latest_prices', lambda dc, s: {'TEST/USD': float(path[-1])})
-    rows = {r['symbol']: r for r in api.get('/api/crypto/signals').get_json()['rows']}
-    assert rows['TEST/USD']['signal'] == 'buy' and rows['TEST/USD']['to_breakout_pct'] < 0
-    assert 'error' in rows['NEW/USD']                                     # too little history: says so
+    monkeypatch.setattr(cb, 'load_daily', lambda dc, symbol, now, days: daily(RISING))
+    monkeypatch.setattr(cb, 'latest_prices', lambda dc, s: {cb.COIN: 61_000.0})
+    r = api.get('/api/crypto/signals').get_json()
+    assert r['hold'] is True and r['close'] == 59_000 and r['average'] == 57_000   # last 5: 55k..59k
+    assert r['gap_pct'] == pytest.approx(3.51, abs=0.01) and len(r['closes']) == len(r['averages'])
+
+    monkeypatch.setattr(cb, 'load_daily', lambda dc, symbol, now, days: daily(RISING[:3]))
+    dashboard._cache.clear()
+    assert 'not enough daily' in api.get('/api/crypto/signals').get_json()['error']
 
 
 def test_run_button_only_works_from_the_page_itself(api, monkeypatch):
@@ -70,39 +72,15 @@ def test_each_window_is_called_once_and_only_after_its_last_candle(api, monkeypa
     assert late['current'] is None and late['ready'] is False
 
 
-def test_watch_list_shows_alpaca_memecoins_and_only_new_coins_with_real_money(api, monkeypatch):
-    now_ms = datetime.now(timezone.utc).timestamp() * 1000
-    hours = pd.date_range(end=datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0),
-                          periods=169, freq='h')
-    monkeypatch.setitem(cb.CFG, 'watch_only', ['PEPE/USD', 'GONE/USD'])
-    monkeypatch.setattr(cb, 'load_bars', lambda client, symbols, start, end=None: {   # PEPE doubles over the week
-        'PEPE/USD': pd.DataFrame({'Close': np.linspace(0.000005, 0.00001, 169)}, index=hours)})
-
-    def pair(symbol, liquidity, hours_old, address):
-        return {'baseToken': {'address': symbol, 'symbol': symbol, 'name': symbol.title()}, 'pairAddress': address,
-                'liquidity': {'usd': liquidity}, 'pairCreatedAt': now_ms - hours_old * 3.6e6, 'priceUsd': '0.0021',
-                'priceChange': {'h24': 140.0}, 'marketCap': 2_100_000}
-
-    def get(url, **kw):
-        body = ([{'chainId': 'solana', 'tokenAddress': a} for a in ('GOOD', 'TINY', 'OLD')] +
-                [{'chainId': 'bad/../chain', 'tokenAddress': 'X'}]           # never put into a URL
-                if url.endswith('/token-profiles/latest/v1') else
-                [pair('GOOD', 80_000, 3, 'pairA'), pair('GOOD', 9_000, 3, 'pairB'),   # its most-traded pair wins
-                 pair('TINY', 5_000, 1, 'pairC'), pair('OLD', 900_000, 24 * 10, 'pairD')])
-        return type('R', (), {'json': lambda self: body, 'raise_for_status': lambda self: None})()
-    monkeypatch.setattr(cd.requests, 'get', get)
-
-    w = api.get('/api/crypto/watch').get_json()
-    pepe, gone = w['alpaca']
-    assert pepe['symbol'] == 'PEPE/USD' and pepe['change_7d'] == pytest.approx(100, abs=0.5)
-    assert 'error' in gone                                                       # Alpaca had no prices for it
-    assert [(r['symbol'], r['url']) for r in w['new']] == [('GOOD', 'https://dexscreener.com/solana/pairA')]
-
-
-def test_watch_list_halves_fail_on_their_own(api, monkeypatch):
-    monkeypatch.setitem(cb.CFG, 'watch_only', [])
-    def down(url, **kw):
-        raise cd.requests.ConnectionError('DexScreener unreachable')
-    monkeypatch.setattr(cd.requests, 'get', down)
-    w = api.get('/api/crypto/watch').get_json()
-    assert w['alpaca'] == [] and 'DexScreener unreachable' in w['new_error']
+def test_crypto_runs_show_crashes_and_ignore_docker_between_run_lines(api):
+    header = '=' * 55
+    with open(cb.LOG_FILE, 'w') as f:
+        f.write(f"2026-11-29 06:05:01,000 | INFO | {header} [CRYPTO PAPER]\n"
+                "2026-11-29 06:05:03,000 | ERROR | Crypto bot crashed\n"
+                "2026-11-29 06:05:03,100 | INFO | Next crypto run at 06:35 UTC\n"
+                f"2026-11-29 06:35:01,000 | INFO | {header} [CRYPTO PAPER]\n"
+                f"2026-11-29 06:35:05,000 | INFO | {header}\n"
+                "2026-11-29 06:35:05,100 | INFO | Next crypto run at 07:05 UTC\n")
+    runs = cd.crypto_runs()
+    assert [r['start'][11:16] for r in runs] == ['06:35', '06:05']           # no phantom runs
+    assert runs[1]['status'] == 'crashed' and runs[0]['status'] != 'crashed'

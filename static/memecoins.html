@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memecoins</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='%23a371f7' stroke-width='2'/%3E%3Cpath d='M5.5 9.5l2-2 1.5 1.5 2-3' fill='none' stroke='%23a371f7' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/dashboard.css">
+<link rel="stylesheet" href="/static/crypto.css">
+<script src="/static/common.js" defer></script>
+<script src="/static/memecoins.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>Trading bot</h1>
+    <nav class="nav" aria-label="Bots"><a href="/">Stocks</a><a href="/crypto">Crypto</a><a href="/memecoins" aria-current="page">Memecoins</a></nav>
+    <span class="pill">WATCH ONLY</span>
+  </div>
+  <div class="actions">
+    <span class="updated" id="updated" aria-live="polite">Loading…</span>
+  </div>
+</header>
+
+<main class="page" id="page">
+  <section class="card">
+    <div class="card-head"><div><h2>Memecoin scanner</h2><p class="sub">Every pump.fun coin that graduates (fills its bonding curve and moves to a trading pool) is checked a few minutes later for the common rug-pull setups. Nothing here is ever traded, and passing the checks doesn't make a coin safe: it only rules out the ones that are rigged from the start.</p></div></div>
+    <div id="feed"><p class="empty">Starting the scanner…</p></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div><h2>Graduated coins, checked</h2><p class="sub" id="coins-sub">Newest first. Prices are recorded at the check and 1 and 24 hours later.</p></div></div>
+    <div class="table-wrap" id="coins"><p class="empty">Waiting for the first graduate…</p></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div><h2>Do the checks work?</h2><p class="sub">How each verdict's coins did after their check. A handful of coins proves nothing; give it a few hundred.</p></div></div>
+    <div class="table-wrap" id="scorecard"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div><h2>Newest launches · unchecked</h2><p class="sub">Straight from pump.fun. Most of these die within minutes; only the ones that graduate get checked.</p></div></div>
+    <div class="table-wrap" id="launches"><p class="empty">Waiting for launches…</p></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div><h2>Memecoins on Alpaca · watch only</h2><p class="sub">The crypto bot never trades these. Each one lowered its return in backtests, and holding them lost 39–98% since 2024.</p></div></div>
+    <div class="table-wrap" id="watch-alpaca"><p class="empty">Loading…</p></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div><h2>What the checks look for</h2></div></div>
+    <ul class="note checks">
+      <li><strong>Mint authority on:</strong> the creator can print more tokens and dump them. Fails.</li>
+      <li><strong>Freeze authority on:</strong> your tokens can be frozen so you can't sell. Fails.</li>
+      <li><strong>Token-2022 extras</strong> (transfer hook, permanent delegate, pausable): can block sells or move your tokens. Fails.</li>
+      <li><strong>RugCheck dangers</strong> (one wallet owning most of the supply, liquidity that can be pulled): fail. <strong>Warnings</strong> (top 10 holders own too much, mutable metadata): risky.</li>
+      <li><strong>Liquidity</strong> under $5K fails: there's almost nothing to sell into. Under $50K is risky: trading bots skim every trade that size.</li>
+      <li><strong>Not checked here:</strong> bundled launches (one creator disguised as many first-block buyers), the creator's past rugs, and faked volume. Look for those on RugCheck, Solscan or Bubblemaps before trusting a coin.</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

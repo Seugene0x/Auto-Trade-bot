@@ -1,10 +1,11 @@
 """Portfolio backtest that follows the same rules as trader.py.
 
-Day-by-day timeline (identical to the live bot):
+Day-by-day timeline (the live bot's, except that the earnings blackout isn't modelled):
   close of day t   -> signals computed on the completed bar t (compute_signals)
   open of day t+1  -> the morning run (10:00 live; modelled at the day's open):
                       sells first; then buys in ticker order (sized by
-                      plan_position, group caps and available money respected),
+                      plan_position, group caps, the new-positions-per-run cap and
+                      available money respected),
                       funded by selling the idle-cash ETF if needed; leftover cash
                       is swept back into the idle-cash ETF. Slippage on every fill.
   during day t+1   -> Alpaca's trailing stop exits when Low <= the trailing stop level
@@ -158,6 +159,7 @@ def load_universe(tickers, start, end, extra=()):
 
 def simulate(data, tickers, start, end, cfg):
     max_pos  = cfg['max_positions']
+    max_new  = cfg.get('safety', {}).get('max_new_positions_per_run', max_pos)
     groups   = cfg.get('position_groups', {})
     slip     = cfg.get('backtest_slippage_pct', 0.0)
     capital  = float(cfg['starting_capital'])
@@ -217,7 +219,8 @@ def simulate(data, tickers, start, end, cfg):
         available = cash + (idle_shares * idle_px * (1 - slip) if idle_px else 0) - buffer
         held, planned = set(positions), []
         for t, reason, atr in pending_buys:
-            if t in held or not has_bar[t] or len(held) >= max_pos or blocking_group(t, held, groups):
+            if (t in held or not has_bar[t] or len(held) >= max_pos or len(planned) >= max_new
+                    or blocking_group(t, held, groups)):
                 continue
             px   = O[t][i] * (1 + slip)
             plan = plan_position(cfg, pv_open, px, atr)

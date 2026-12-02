@@ -13,7 +13,7 @@ from alpaca.trading.enums import OrderSide, OrderStatus, OrderType
 import common
 import safety
 import trader
-from conftest import ATRS, PRICES, TECH, FakeClient, order
+from conftest import ATRS, OPEN, PRICES, TECH, FakeClient, order
 from strategy import MARKET_TZ
 
 
@@ -49,6 +49,58 @@ def test_a_failed_position_check_restores_the_stop_and_keeps_the_slot(env, monke
     env.run(c, sell={'MSFT'}, buy={'SOXX'})
     assert ('sell', 'MSFT', 15) not in c.log and 'MSFT' in c.protected()   # stop put back
     assert 'SOXX' not in c.new_buys()            # the tech group is still 4 of 4
+
+
+def fast_clock(monkeypatch):
+    """wait_for_order polls for 30 s; let a test's open orders time out instantly."""
+    ticks = iter(range(10 ** 9))
+    monkeypatch.setattr(trader, 'time', NS(sleep=lambda s: None, monotonic=lambda: next(ticks)))
+
+
+def four_tech_and_msft_stop():
+    return FakeClient({'NVDA': 70, 'MSFT': 15, 'META': 10, 'GOOGL': 10}, orders=[msft_stop()], cash=50_000)
+
+
+def test_a_partly_filled_buy_is_cancelled_and_only_its_filled_shares_get_a_stop(env, monkeypatch):
+    fast_clock(monkeypatch)
+    env.history([(str(env.last_session()), 100_000)])
+    c = FakeClient(cash=100_000)
+    c.fill_only[('buy', 'NVDA')] = 30                       # of the 69 shares ordered
+    env.run(c, buy={'NVDA'})
+    assert ('cancel', 'NVDA') in c.log and c.positions['NVDA'] == 30
+    assert ('trail', 'NVDA', 30, '7.0%') in c.log
+    assert not [o for o in c.orders.values() if o.type == OrderType.MARKET and o.status in OPEN]
+
+
+def test_a_rejected_sell_puts_the_stop_back_and_keeps_the_slot(env):
+    env.history([(str(env.last_session()), 100_000)])
+    c = four_tech_and_msft_stop()
+    c.fill_only[('sell', 'MSFT')] = 0
+    env.run(c, sell={'MSFT'}, buy={'SOXX'})
+    assert c.positions['MSFT'] == 15 and 'MSFT' in c.protected()
+    assert 'SOXX' not in c.new_buys()                       # the tech group is still 4 of 4
+    assert 'Sell not completed' in env.alerts
+
+
+def test_a_partly_filled_sell_cancels_the_rest_and_protects_the_shares_left(env, monkeypatch):
+    fast_clock(monkeypatch)
+    env.history([(str(env.last_session()), 100_000)])
+    c = four_tech_and_msft_stop()
+    c.fill_only[('sell', 'MSFT')] = 5
+    env.run(c, sell={'MSFT'}, buy={'SOXX'})
+    assert c.positions['MSFT'] == 10 and ('trail', 'MSFT', 10, '7.0%') in c.log
+    assert 'MSFT' in c.protected() and 'SOXX' not in c.new_buys()
+
+
+def test_a_buy_whose_stop_is_rejected_alerts_and_the_next_run_adds_it(env):
+    env.history([(str(env.last_session()), 100_000)])
+    c = FakeClient(cash=100_000)
+    c.reject_stops.add('NVDA')
+    env.run(c, buy={'NVDA'})
+    assert 'Trailing stop NOT placed' in env.alerts and 'NVDA' not in c.protected()
+    c.reject_stops.clear()
+    env.run(c)                                               # next run: the unprotected position gets its stop
+    assert 'NVDA' in c.protected()
 
 
 def test_buys_are_funded_from_idle_cash_and_protected(env):
@@ -126,7 +178,10 @@ def test_drawdown_trips_circuit_breaker_and_resume_resets_peak(env):
     c = env.run(FakeClient(cash=100_000), buy={'V'})
     assert c.new_buys() == [] and 'below its peak' in safety.halt_reason()
 
-    trader.control(argparse.Namespace(halt=None, resume=True, status=False))
+    resume = argparse.Namespace(halt=None, resume=True, status=False)
+    with safety.run_lock():                       # a run in progress: wait, don't race its state save
+        assert trader.control(resume) == 1 and safety.halt_reason()
+    trader.control(resume)
     assert safety.halt_reason() is None
     c = env.run(FakeClient(cash=100_000), buy={'V'})
     assert c.new_buys() == ['V']

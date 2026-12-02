@@ -83,4 +83,4 @@ for p in "$PLIST" "$PRED_PLIST"; do
 done
 echo "Installed $LABEL -> runs at$(printf ' :%02d' $RUN_MINUTES) past every hour (catches up after sleep)"
 echo "Installed $PRED_LABEL -> predicts BTC's next 15 minutes at :00, :15, :30, :45"
-echo "While the Mac sleeps, the stop-limit orders at Alpaca keep protecting open positions."
+echo "The rule has no stop orders: while the Mac sleeps, nothing is checked, and it catches up at the next run."

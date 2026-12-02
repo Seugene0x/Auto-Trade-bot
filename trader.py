@@ -160,6 +160,16 @@ def market_order(client, ticker, side, qty):
     if order.status != OrderStatus.FILLED:
         log.warning(f"{ticker}: {side.value} order {order.id} is {order.status.value} "
                     f"(filled {order.filled_qty} of {qty})")
+    if order.status not in FINAL_STATUSES:
+        # Cancel the rest: shares that fill after this run would have no stop until the next one
+        try:
+            client.cancel_order_by_id(order.id)
+        except APIError as e:
+            log.error(f"{ticker}: could not cancel the unfilled rest of order {order.id} ({e})")
+            notify('Order still open after 30 s', {'Ticker': ticker, 'Order': str(order.id),
+                                                   'Action': 'cancel it at Alpaca, or the next run adds its stop'},
+                   color=0xf85149)
+        order = wait_for_order(client, order.id, timeout=15)
     return order
 
 
@@ -308,6 +318,10 @@ def sell_position(client, ticker, positions, stops_by_symbol, sig):
     except APIError as e:
         return restore_stop(client, ticker, qty, sig, stops_by_symbol, f"sell failed ({e})")
     sold, px = fill_of(order, sig['price'])
+    if sold < qty:               # rejected, or only part filled before the rest was cancelled
+        notify('Sell not completed', {'Ticker': ticker, 'Sold': f'{sold} of {qty}',
+                                      'Action': 'trailing stop put back on the rest'}, color=0xf85149)
+        return restore_stop(client, ticker, qty - sold, sig, stops_by_symbol, f"sold only {sold} of {qty} shares")
     entry    = float(positions[ticker].avg_entry_price)
     notify('Sell order filled', {
         'Ticker':  ticker,
@@ -726,9 +740,15 @@ def control(args):
         print(f"HALTED: {args.halt}\nNo new buys until `python trader.py --resume`. "
               f"Trailing stops and sell signals keep working.")
     if args.resume:
-        was_halted = safety.resume()
-        state['peak_since'] = datetime.now(MARKET_TZ).strftime('%Y-%m-%d')
-        save_state(state)
+        try:
+            with safety.run_lock():      # a run in progress would overwrite this when it saves its state
+                was_halted = safety.resume()
+                state = load_state()
+                state['peak_since'] = datetime.now(MARKET_TZ).strftime('%Y-%m-%d')
+                save_state(state)
+        except safety.RunInProgress:
+            print("A run is in progress. Try --resume again in a few minutes.")
+            return 1
         print(("Resumed" if was_halted else "The bot was not halted")
               + f". Drawdown peak reset — the limit is now measured from today ({state['peak_since']}).")
     if args.status:

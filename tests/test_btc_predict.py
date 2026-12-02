@@ -183,3 +183,10 @@ def test_scheduled_run_rides_out_a_network_blip(monkeypatch):
     monkeypatch.setattr(bp.time, 'sleep', lambda s: None)
     bp.run_once(datetime(2026, 11, 28, 12, 1, tzinfo=timezone.utc))
     assert len(calls) == 3
+
+
+def test_a_just_closed_candle_waits_for_coinbase_to_finish_it():
+    df = candles(10)
+    last = df.index[-1]
+    assert last not in bp.completed(df, last + bp.WINDOW + timedelta(seconds=5)).index
+    assert last in bp.completed(df, last + bp.WINDOW + bp.FINALIZE).index

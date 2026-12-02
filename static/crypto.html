@@ -7,13 +7,14 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.5 12l4-4.5 3 3 6-7' fill='none' stroke='%23eb6834' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/dashboard.css">
 <link rel="stylesheet" href="/static/crypto.css">
+<script src="/static/common.js" defer></script>
 <script src="/static/crypto.js" defer></script>
 </head>
 <body>
 <header class="topbar">
   <div class="brand">
     <h1>Trading bot</h1>
-    <nav class="nav" aria-label="Bots"><a href="/">Stocks</a><a href="/crypto" aria-current="page">Crypto</a></nav>
+    <nav class="nav" aria-label="Bots"><a href="/">Stocks</a><a href="/crypto" aria-current="page">Crypto</a><a href="/memecoins">Memecoins</a></nav>
     <span class="pill">CRYPTO · PAPER</span>
     <span class="market"><span class="dot dot-open" aria-hidden="true"></span>Crypto trades 24/7</span>
   </div>
@@ -49,18 +50,8 @@
   </section>
 
   <section class="card">
-    <div class="card-head"><div><h2>Coins</h2><p class="sub" id="signals-sub">How close each coin is to a buy</p></div></div>
-    <div class="table-wrap" id="signals"><p class="empty">Loading hourly bars for 8 coins…</p></div>
-  </section>
-
-  <section class="card">
-    <div class="card-head"><div><h2>Memecoins on Alpaca · watch only</h2><p class="sub">The bot never trades these. Each one lowered its return in backtests, and holding them lost 39–98% since 2024.</p></div></div>
-    <div class="table-wrap" id="watch-alpaca"><p class="empty">Loading…</p></div>
-  </section>
-
-  <section class="card">
-    <div class="card-head"><div><h2>Brand-new coins · watch only</h2><p class="sub" id="watch-new-sub">The newest coins listed on DexScreener, a public tracker for decentralized exchanges. Alpaca can't trade them and the bot never will. Most new coins collapse within days, and creators pay for these listings, so treat them as ads.</p></div></div>
-    <div class="table-wrap" id="watch-new"><p class="empty">Loading…</p></div>
+    <div class="card-head"><div><h2>Bitcoin rule</h2><p class="sub" id="signals-sub">Bitcoin or cash, by its 200-day average</p></div></div>
+    <div id="signals"><p class="empty">Loading daily Bitcoin prices…</p></div>
   </section>
 
   <div class="row row-even">

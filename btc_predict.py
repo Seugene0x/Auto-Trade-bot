@@ -47,6 +47,7 @@ with open(os.path.join(BASE_DIR, 'crypto_config.json')) as f:
     CFG = json.load(f)['btc_15m']
 
 WINDOW      = timedelta(minutes=15)
+FINALIZE    = timedelta(seconds=20)    # how long Coinbase takes to finish a candle
 FILES_DIR   = os.path.join(DATA_DIR, 'crypto_data')
 CANDLES_CSV = os.path.join(FILES_DIR, 'btc_15m_candles.csv')
 PREDICTIONS = os.path.join(FILES_DIR, 'btc_15m_predictions.csv')
@@ -87,8 +88,10 @@ def fetch_candles(start, end):
 
 
 def completed(df, now):
-    """Drop the candle still forming: one stamped T covers [T, T + 15 min)."""
-    return df[df.index + WINDOW <= now]
+    """Drop the candle still forming: one stamped T covers [T, T + 15 min), and Coinbase needs
+    ~20 s after that to finish it. Applies to every caller, so the Crypto page can't score a
+    window on a half-finished candle either."""
+    return df[df.index + WINDOW + FINALIZE <= now]
 
 
 def recent_candles(now):
@@ -349,8 +352,8 @@ def update(now=None):
 def run_once(now=None):
     now = now or datetime.now(timezone.utc)
     window = floor_window(now)
-    if now - window < timedelta(seconds=20):
-        time.sleep(20 - (now - window).total_seconds())     # let Coinbase finish the last candle
+    if now - window < FINALIZE:
+        time.sleep((FINALIZE - (now - window)).total_seconds())   # let Coinbase finish the last candle
         now = datetime.now(timezone.utc)
     # A scheduled run often starts as the Mac wakes, before Wi-Fi is back: ride that out
     result = network.with_retries(lambda: update(now), log, 'BTC 15-minute update')
