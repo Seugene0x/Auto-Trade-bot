@@ -45,4 +45,6 @@
 .reason-fail { color: var(--critical); }
 .links { white-space: nowrap; }
 .tabs { margin: -4px 0 10px; }
+.more { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.more:not(:empty) { margin-top: 12px; }
 ul.checks { margin: 0 0 0 18px; display: grid; gap: 6px; color: var(--ink-2); font-size: 13px; }

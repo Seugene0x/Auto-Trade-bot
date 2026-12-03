@@ -56,25 +56,35 @@ function renderFeed(s) {
 const LISTS = [['risky', 'Risky', 'No risky coins in the last 7 days.'], ['fail', 'Fails', 'No failed coins in the last 7 days.'],
   ['waiting', 'Waiting','Nothing waiting. Graduates show up here until their check.']];
 let shown = 'risky', last = null;   // which list the tabs show; the last scanner state, to switch tabs without refetching
+const PAGE = 10, limits = {};        // rows each list shows; "Load more" adds another PAGE
 const listOf = (c) => (c.checked ? c.verdict : 'waiting');
+
+function paged(id, s, coins, key, empty) {
+  const n = limits[key] || PAGE;
+  mount(id, coins.length ? coinsTable(s, coins.slice(0, n)) : el('p', {class: 'empty', text: empty}));
+  mount(`${id}-more`, coins.length > n ? [
+    el('button', {type: 'button', class: 'btn', 'data-more': key, 'aria-controls': id}, `Load ${Math.min(PAGE, coins.length - n)} more`),
+    el('span', {class: 'small muted', text: `Showing ${n} of ${coins.length}`})] : null);
+}
 
 function renderCoins(s) {
   last = s;
   const by = (v) => s.coins.filter((c) => listOf(c) === v);
-  const passed = by('pass');
-  mount('passed', passed.length ? coinsTable(s, passed) : el('p', {class: 'empty', text: 'None in the last 7 days. Most graduates fail or are risky.'}));
+  paged('passed', s, by('pass'), 'pass', 'None in the last 7 days. Most graduates fail or are risky.');
   mount('coins-tabs', LISTS.map(([v, label]) =>
     el('button', {type: 'button', class: 'link-btn', 'data-list': v, 'aria-pressed': String(v === shown), 'aria-controls': 'coins'}, `${label} (${by(v).length})`)));
-  const coins = by(shown), empty = s.coins.length ? LISTS.find(([v]) => v === shown)[2] : 'No graduates yet. They come every few minutes to an hour, depending on the market.';
-  mount('coins', coins.length ? coinsTable(s, coins) : el('p', {class: 'empty', text: empty}));
+  paged('coins', s, by(shown), shown, s.coins.length ? LISTS.find(([v]) => v === shown)[2] : 'No graduates yet. They come every few minutes to an hour, depending on the market.');
 }
 
-$('coins-tabs').addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-list]');
-  if (!b || !last) return;
-  shown = b.dataset.list;
+$('page').addEventListener('click', (e) => {
+  const tab = e.target.closest('button[data-list]'), more = e.target.closest('button[data-more]');
+  if (!last || !(tab || more)) return;
+  if (tab) shown = tab.dataset.list;
+  else limits[more.dataset.more] = (limits[more.dataset.more] || PAGE) + PAGE;
   renderCoins(last);
-  $('coins-tabs').querySelector(`[data-list="${shown}"]`).focus();   // the buttons were rebuilt, so keep keyboard focus on the chosen one
+  // the buttons were rebuilt, so keep keyboard focus where it was (on the tab, or on Load more while there's more)
+  const again = tab ? $('coins-tabs').querySelector(`[data-list="${shown}"]`) : document.querySelector(`[data-more="${more.dataset.more}"]`);
+  if (again) again.focus();
 });
 
 function coinsTable(s, coins) {
