@@ -573,8 +573,8 @@ Prints a full performance report to the terminal and generates `performance.html
 
 **Memecoins page** (`/memecoins`, the third tab in the header). Watch only:
 - **Memecoin scanner:** whether the pump.fun feed is connected, and how many launches and graduations it has seen.
-- **Passed the checks:** this week's graduates that passed every check, so they're not buried in the full list.
-- **Graduated coins, checked:** each graduate's verdict with every reason, its bundle and snipers (what they bought and still hold), a shared funder, the creator's other coins, its trades per hour, liquidity, market cap, its move 1 and 24 hours after the check, and links to its Axiom page, X, chart, RugCheck and Solscan.
+- **Passed the checks:** this week's graduates that passed every check, so they're not buried among the rest.
+- **Risky and failed coins:** the rest of this week's graduates, split into Risky, Fails and Waiting (not checked yet) tabs. Each row has the coin's verdict with every reason, its bundle and snipers (what they bought and still hold), a shared funder, the creator's other coins, its trades per hour, liquidity, market cap, its move 1 and 24 hours after the check, and links to its Axiom page, X, chart, RugCheck and Solscan.
 - **X tracker:** every X account, post and community this week's graduates link, most-shared first, with the coins that link each one.
 - **Do the checks work?** each verdict's median move and the share of its coins that died.
 - **Newest launches:** straight from pump.fun, unchecked, each with an Axiom link.

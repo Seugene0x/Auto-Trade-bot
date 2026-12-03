@@ -53,12 +53,29 @@ function renderFeed(s) {
       (f.since ? ` (${localWhen(f.since)})` : '') + ` · ${checked} graduates checked in the last 7 days`));
 }
 
+const LISTS = [['risky', 'Risky', 'No risky coins in the last 7 days.'], ['fail', 'Fails', 'No failed coins in the last 7 days.'],
+  ['waiting', 'Waiting','Nothing waiting. Graduates show up here until their check.']];
+let shown = 'risky', last = null;   // which list the tabs show; the last scanner state, to switch tabs without refetching
+const listOf = (c) => (c.checked ? c.verdict : 'waiting');
+
 function renderCoins(s) {
-  const passed = s.coins.filter((c) => c.verdict === 'pass');
+  last = s;
+  const by = (v) => s.coins.filter((c) => listOf(c) === v);
+  const passed = by('pass');
   mount('passed', passed.length ? coinsTable(s, passed) : el('p', {class: 'empty', text: 'None in the last 7 days. Most graduates fail or are risky.'}));
-  if (!s.coins.length) { mount('coins', el('p', {class: 'empty', text: 'No graduates yet. They come every few minutes to an hour, depending on the market.'})); return; }
-  mount('coins', coinsTable(s, s.coins));
+  mount('coins-tabs', LISTS.map(([v, label]) =>
+    el('button', {type: 'button', class: 'link-btn', 'data-list': v, 'aria-pressed': String(v === shown), 'aria-controls': 'coins'}, `${label} (${by(v).length})`)));
+  const coins = by(shown), empty = s.coins.length ? LISTS.find(([v]) => v === shown)[2] : 'No graduates yet. They come every few minutes to an hour, depending on the market.';
+  mount('coins', coins.length ? coinsTable(s, coins) : el('p', {class: 'empty', text: empty}));
 }
+
+$('coins-tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-list]');
+  if (!b || !last) return;
+  shown = b.dataset.list;
+  renderCoins(last);
+  $('coins-tabs').querySelector(`[data-list="${shown}"]`).focus();   // the buttons were rebuilt, so keep keyboard focus on the chosen one
+});
 
 function coinsTable(s, coins) {
   return el('table', null,
